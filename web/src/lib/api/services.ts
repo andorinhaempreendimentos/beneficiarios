@@ -53,6 +53,7 @@ export interface DashboardObjetoResumo {
 
 export interface DashboardResumo {
   beneficiariosAtivos: number;
+  beneficiariosSemTurma: number;
   totalBeneficiarios: number;
   nucleosAtivos: number;
   totalNucleos: number;
@@ -73,8 +74,8 @@ export interface DashboardResumo {
   recentes: { id: string; nomeCompleto: string; nucleo?: string; nucleoId?: string; status: string; dataCadastro: string }[];
   // Dados granulares para filtragem por núcleo
   turmasPorNucleo?: Record<string, { total: number; vagas: number; ocupadas: number }>;
-  beneficiariosPorNucleo?: Record<string, { ativos: number; total: number }>;
-  beneficiariosSemNucleo?: { ativos: number; total: number };
+  beneficiariosPorNucleo?: Record<string, { ativos: number; semTurma: number; total: number }>;
+  beneficiariosSemNucleo?: { ativos: number; semTurma: number; total: number };
   funcionariosPorNucleo?: Record<string, { ativos: number; licenca: number }>;
   funcionariosSemNucleo?: { ativos: number; licenca: number };
   matriculasPorTurma?: Record<string, number>;
@@ -3036,24 +3037,40 @@ function montarResumo(
   const beneficiariosAtivos = aprovados.length;
   const ativosIds = new Set(aprovados.map((b) => b.id));
 
+  const turmaIdsValidos = new Set(turmas.map((t) => t.id));
+  const ocupacaoPorTurma = new Map<string, number>();
+  const ativosEnturmadosIds = new Set<string>();
+  for (const m of matriculas) {
+    if (m.beneficiario_id && !ativosIds.has(m.beneficiario_id)) continue;
+    const gid = m.grupo_id || m.turma_id;
+    if (!gid || !turmaIdsValidos.has(gid)) continue;
+    ocupacaoPorTurma.set(gid, (ocupacaoPorTurma.get(gid) ?? 0) + 1);
+    if (m.beneficiario_id) ativosEnturmadosIds.add(m.beneficiario_id);
+  }
+
   const porNucleo = new Map<string, number>();
-  const beneficiariosPorNucleo: Record<string, { ativos: number; total: number }> = {};
-  const beneficiariosSemNucleo = { ativos: 0, total: 0 };
+  const beneficiariosPorNucleo: Record<string, { ativos: number; semTurma: number; total: number }> = {};
+  const beneficiariosSemNucleo = { ativos: 0, semTurma: 0, total: 0 };
+  let beneficiariosSemTurma = 0;
 
   for (const b of beneficiarios) {
     const nid = extrairNucleoIdBeneficiario(b);
     const isAtivo = b.status === 'ativo';
+    const isSemTurma = isAtivo && !ativosEnturmadosIds.has(b.id);
+    if (isSemTurma) beneficiariosSemTurma++;
     if (!nid) {
       beneficiariosSemNucleo.total++;
       if (isAtivo) beneficiariosSemNucleo.ativos++;
+      if (isSemTurma) beneficiariosSemNucleo.semTurma++;
       continue;
     }
-    if (!beneficiariosPorNucleo[nid]) beneficiariosPorNucleo[nid] = { ativos: 0, total: 0 };
+    if (!beneficiariosPorNucleo[nid]) beneficiariosPorNucleo[nid] = { ativos: 0, semTurma: 0, total: 0 };
     beneficiariosPorNucleo[nid].total++;
     if (isAtivo) {
       beneficiariosPorNucleo[nid].ativos++;
       porNucleo.set(nid, (porNucleo.get(nid) ?? 0) + 1);
     }
+    if (isSemTurma) beneficiariosPorNucleo[nid].semTurma++;
   }
 
   const topNucleos = nucleos
@@ -3087,13 +3104,6 @@ function montarResumo(
     if (!funcionariosPorNucleo[nid]) funcionariosPorNucleo[nid] = { ativos: 0, licenca: 0 };
     if (isAtivo) funcionariosPorNucleo[nid].ativos++;
     if (isLicenca) funcionariosPorNucleo[nid].licenca++;
-  }
-
-  const ocupacaoPorTurma = new Map<string, number>();
-  for (const m of matriculas) {
-    if (m.beneficiario_id && !ativosIds.has(m.beneficiario_id)) continue;
-    const gid = m.grupo_id || m.turma_id;
-    if (gid) ocupacaoPorTurma.set(gid, (ocupacaoPorTurma.get(gid) ?? 0) + 1);
   }
 
   const totalVagas = turmas.reduce((acc, t) => acc + (t.vagas_totais || 0), 0);
@@ -3260,6 +3270,7 @@ function montarResumo(
 
   return {
     beneficiariosAtivos,
+    beneficiariosSemTurma,
     totalBeneficiarios,
     nucleosAtivos,
     totalNucleos: nucleos.length,

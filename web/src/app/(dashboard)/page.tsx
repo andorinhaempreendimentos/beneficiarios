@@ -30,7 +30,7 @@ import { normalizarNucleoLocalizacao } from "@/lib/location";
 import { MapaPolos } from "@/components/dashboard/MapaPolos";
 
 const VAZIO: DashboardResumo = {
-  beneficiariosAtivos: 0, totalBeneficiarios: 0, nucleosAtivos: 0, totalNucleos: 0,
+  beneficiariosAtivos: 0, beneficiariosSemTurma: 0, totalBeneficiarios: 0, nucleosAtivos: 0, totalNucleos: 0,
   totalObjetos: 0, objetosVigentes: 0, totalOrganizacoes: 0, organizacoesAtivas: 0,
   funcionariosAtivos: 0, funcionariosLicenca: 0, totalTurmas: 0, totalVagas: 0,
   totalOcupadas: 0, vagasLivres: 0, ocupacaoGlobal: 0, totalModalidades: 0,
@@ -79,14 +79,16 @@ export default function DashboardPage() {
     // Mapa de núcleos filtrados
     const mapaNucleosFiltrados = (rRaw.mapaNucleos || []).filter((n) => idsFiltrados.has(n.id));
 
-    // Beneficiários únicos filtrados por núcleo (ativos e total)
+    // Beneficiários únicos filtrados por núcleo (ativos, sem turma e total)
     const benefPorNucleo = rRaw.beneficiariosPorNucleo || {};
     let benefAtivosFiltrado = 0;
+    let benefSemTurmaFiltrado = 0;
     let benefTotalFiltrado = 0;
     for (const nid of idsFiltrados) {
       const b = benefPorNucleo[nid];
       if (b) {
         benefAtivosFiltrado += b.ativos;
+        benefSemTurmaFiltrado += b.semTurma;
         benefTotalFiltrado += b.total;
       }
     }
@@ -211,6 +213,7 @@ export default function DashboardPage() {
       nucleosAtivos: nucleosAtivosCount,
       totalNucleos: nucleosFiltrados.length,
       beneficiariosAtivos: benefAtivosFiltrado,
+      beneficiariosSemTurma: benefSemTurmaFiltrado,
       totalBeneficiarios: benefTotalFiltrado,
       totalTurmas: totalTurmasFiltrado,
       totalVagas: totalVagasFiltrado,
@@ -347,31 +350,41 @@ export default function DashboardPage() {
 
         {/* 4. Turmas e vagas */}
         <div className="flex flex-col overflow-hidden rounded-xl border border-zinc-200/90 bg-white shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
-          <div className="flex items-center justify-between border-b border-zinc-100 bg-zinc-50/70 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
-            <div className="flex items-center gap-2">
-              <span className="flex h-5 w-5 items-center justify-center rounded-md bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300">
+          <div className="flex items-center justify-between gap-2 border-b border-zinc-100 bg-zinc-50/70 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300">
                 <UsersRound className="h-3 w-3" />
               </span>
-              <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">{t("turma", "Turma", true)} e Vagas</h3>
+              <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200 truncate">{t("turma", "Turma", true)} e Vagas</h3>
             </div>
-            <Link href="/turmas" className="text-[11px] font-medium text-sky-600 hover:text-sky-700 dark:text-sky-400 hover:underline">
-              Ver {t("turma", "Turma", true).toLowerCase()}
-            </Link>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 tabular-nums">
+                {r.totalTurmas} {t("turma", "Turma", r.totalTurmas !== 1).toLowerCase()}
+              </span>
+              <Link href="/turmas" className="text-[11px] font-medium text-sky-600 hover:text-sky-700 dark:text-sky-400 hover:underline">
+                Ver {t("turma", "Turma", true).toLowerCase()}
+              </Link>
+            </div>
           </div>
-          <div className="flex flex-1 flex-col justify-between gap-3 p-3">
-            <div className="grid grid-cols-3 gap-1.5">
-              <div className="flex items-center justify-between rounded-lg bg-zinc-100/80 px-2 py-1.5 border border-zinc-200/50 dark:bg-zinc-800/50 dark:border-zinc-700/50">
-                <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400 truncate">{t("turma", "Turma", true)}</span>
-                <span className="text-xs font-bold text-zinc-800 dark:text-zinc-200 shrink-0 ml-1">{r.totalTurmas}</span>
+          <div className="flex flex-1 flex-col justify-between gap-2.5 p-3">
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-3 gap-1.5">
+                <div className="flex items-center justify-between rounded-lg bg-zinc-100/80 px-2 py-1.5 border border-zinc-200/50 dark:bg-zinc-800/50 dark:border-zinc-700/50">
+                  <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400 truncate">Vagas</span>
+                  <span className="text-xs font-bold text-zinc-800 dark:text-zinc-200 shrink-0 ml-1 tabular-nums">{r.totalVagas}</span>
+                </div>
+                <div className="flex items-center justify-between rounded-lg bg-sky-50/80 px-2 py-1.5 border border-sky-200/40 dark:bg-sky-950/30 dark:border-sky-900/40">
+                  <span className="text-[11px] font-medium text-sky-700 dark:text-sky-400 truncate">Em turma</span>
+                  <span className="text-xs font-bold text-sky-800 dark:text-sky-300 shrink-0 ml-1 tabular-nums">{r.totalOcupadas}</span>
+                </div>
+                <div className="flex items-center justify-between rounded-lg bg-emerald-50/80 px-2 py-1.5 border border-emerald-200/40 dark:bg-emerald-950/30 dark:border-emerald-900/40">
+                  <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 truncate">Livres</span>
+                  <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300 shrink-0 ml-1 tabular-nums">{r.vagasLivres}</span>
+                </div>
               </div>
-              <div className="flex items-center justify-between rounded-lg bg-emerald-50/80 px-2 py-1.5 border border-emerald-200/40 dark:bg-emerald-950/30 dark:border-emerald-900/40">
-                <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 truncate">Livres</span>
-                <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300 shrink-0 ml-1">{r.vagasLivres}</span>
-              </div>
-              <div className="flex items-center justify-between rounded-lg bg-sky-50/80 px-2 py-1.5 border border-sky-200/40 dark:bg-sky-950/30 dark:border-sky-900/40">
-                <span className="text-[11px] font-medium text-sky-700 dark:text-sky-400 truncate">Ocupação</span>
-                <span className="text-xs font-bold text-sky-800 dark:text-sky-300 shrink-0 ml-1">{r.ocupacaoGlobal}%</span>
-              </div>
+              <p className="text-[11px] leading-tight text-zinc-500 dark:text-zinc-400">
+                {r.ocupacaoGlobal}% das vagas preenchidas em turma
+              </p>
             </div>
             <Link
               href="/turmas/novo"
@@ -385,27 +398,37 @@ export default function DashboardPage() {
 
         {/* 5. Beneficiários */}
         <div className="flex flex-col overflow-hidden rounded-xl border border-zinc-200/90 bg-white shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
-          <div className="flex items-center justify-between border-b border-zinc-100 bg-zinc-50/70 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
-            <div className="flex items-center gap-2">
-              <span className="flex h-5 w-5 items-center justify-center rounded-md bg-teal-100 text-teal-700 dark:bg-teal-950 dark:text-teal-300">
+          <div className="flex items-center justify-between gap-2 border-b border-zinc-100 bg-zinc-50/70 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-teal-100 text-teal-700 dark:bg-teal-950 dark:text-teal-300">
                 <Users className="h-3 w-3" />
               </span>
-              <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">{t("beneficiario", "Beneficiário", true)}</h3>
+              <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200 truncate">{t("beneficiario", "Beneficiário", true)}</h3>
             </div>
-            <Link href="/beneficiarios" className="text-[11px] font-medium text-sky-600 hover:text-sky-700 dark:text-sky-400 hover:underline">
-              Ver todos
-            </Link>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 tabular-nums">
+                Total: {r.totalBeneficiarios}
+              </span>
+              <Link href="/beneficiarios" className="text-[11px] font-medium text-sky-600 hover:text-sky-700 dark:text-sky-400 hover:underline">
+                Ver todos
+              </Link>
+            </div>
           </div>
-          <div className="flex flex-1 flex-col justify-between gap-3 p-3">
-            <div className="grid grid-cols-2 gap-2">
-              <div className="flex items-center justify-between rounded-lg bg-emerald-50/80 px-2.5 py-1.5 border border-emerald-200/40 dark:bg-emerald-950/30 dark:border-emerald-900/40">
-                <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">Ativos</span>
-                <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">{r.beneficiariosAtivos}</span>
+          <div className="flex flex-1 flex-col justify-between gap-2.5 p-3">
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-2 gap-2">
+                <div className="flex items-center justify-between rounded-lg bg-emerald-50/80 px-2.5 py-1.5 border border-emerald-200/40 dark:bg-emerald-950/30 dark:border-emerald-900/40">
+                  <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">Ativos</span>
+                  <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300 tabular-nums">{r.beneficiariosAtivos}</span>
+                </div>
+                <div className="flex items-center justify-between rounded-lg bg-amber-50/80 px-2.5 py-1.5 border border-amber-200/40 dark:bg-amber-950/30 dark:border-amber-900/40">
+                  <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">Sem turma</span>
+                  <span className="text-xs font-bold text-amber-800 dark:text-amber-300 tabular-nums">{r.beneficiariosSemTurma}</span>
+                </div>
               </div>
-              <div className="flex items-center justify-between rounded-lg bg-zinc-100/80 px-2.5 py-1.5 border border-zinc-200/50 dark:bg-zinc-800/50 dark:border-zinc-700/50">
-                <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">Total</span>
-                <span className="text-xs font-bold text-zinc-800 dark:text-zinc-200">{r.totalBeneficiarios}</span>
-              </div>
+              <p className="text-[11px] leading-tight text-zinc-500 dark:text-zinc-400">
+                {r.beneficiariosSemTurma} aguardando enturmação ({r.totalBeneficiarios} no total)
+              </p>
             </div>
             <div className="grid grid-cols-2 gap-1.5">
               <Link
