@@ -7,7 +7,6 @@ import {
   Clock,
   Users,
   UserPlus,
-  Search,
   Camera,
   Calendar,
   MapPin,
@@ -153,8 +152,7 @@ export function DashboardProfessorHub({
     }
   }
 
-  // Estado e filtro para busca dinâmica instantânea de beneficiários do professor (enturmados + sem turma)
-  const [buscaBeneficiario, setBuscaBeneficiario] = useState("");
+  // Controle da modal somente leitura de consulta de alunos (por turma ou todos)
   const [consultaModalAberto, setConsultaModalAberto] = useState(false);
   const [turmaConsultaSelecionada, setTurmaConsultaSelecionada] = useState<TurmaApi | null>(null);
 
@@ -195,29 +193,6 @@ export function DashboardProfessorHub({
     setTurmaConsultaSelecionada(null);
     setConsultaModalAberto(true);
   }
-
-  const beneficiariosFiltradosBusca = useMemo(() => {
-    if (!buscaBeneficiario.trim()) return [];
-    const termo = buscaBeneficiario.toLowerCase().trim();
-    return beneficiariosConsultaCompleta.filter((b) => {
-      const nome = b.nomeCompleto?.toLowerCase() || "";
-      const mat = b.matricula?.toLowerCase() || "";
-      const cpf = b.cpf?.toLowerCase() || "";
-      const turmasStr = (b.turmasInfo ?? [])
-        .map((t) => (t.turmaNome || t.grupoNome || "").toLowerCase())
-        .join(" ");
-      const semTurmaLabel = (b.turmasInfo ?? []).length === 0 ? "sem turma" : "";
-      const nucleoStr = b.nucleoNome?.toLowerCase() || "";
-      return (
-        nome.includes(termo) ||
-        mat.includes(termo) ||
-        cpf.includes(termo) ||
-        turmasStr.includes(termo) ||
-        semTurmaLabel.includes(termo) ||
-        nucleoStr.includes(termo)
-      );
-    });
-  }, [buscaBeneficiario, beneficiariosConsultaCompleta]);
 
   // Estado para Modal de Informações da Aula Executada
   const [showInfoModal, setShowInfoModal] = useState(false);
@@ -719,10 +694,18 @@ export function DashboardProfessorHub({
               >
                 <div className="absolute top-0 left-0 right-0 h-1 bg-sky-500" />
                 <div>
-                  <div className="flex items-center justify-between gap-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <span className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-400 truncate">
                       Alunos no Polo
                     </span>
+                    <button
+                      type="button"
+                      onClick={abrirConsultaTodosAlunos}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white px-2.5 py-1 text-[11px] font-bold shadow-xs transition-all cursor-pointer active:scale-95 shrink-0"
+                    >
+                      <Users className="h-3.5 w-3.5" />
+                      <span>Ver todos ({beneficiariosConsultaCompleta.length})</span>
+                    </button>
                   </div>
                   <div className="mt-2 flex items-baseline gap-1.5">
                     <span className="text-2xl sm:text-3xl font-black text-zinc-900 tracking-tight">
@@ -804,123 +787,6 @@ export function DashboardProfessorHub({
           );
         })()}
 
-        {/* CAMPO DE BUSCA DINÂMICA DE BENEFICIÁRIOS DO PROFESSOR */}
-        <div className="flex flex-col gap-3 rounded-2xl bg-white p-5 border border-zinc-200 shadow-sm transition-all hover:border-sky-300">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-extrabold text-zinc-900 flex items-center gap-2">
-                <Search className="h-4 w-4 text-sky-600" />
-                <span>Consulta Dinâmica de Beneficiários</span>
-              </h2>
-              <p className="text-xs text-zinc-500 mt-0.5">
-                Busque instantaneamente alunos das suas turmas ou sem turma no polo por nome, matrícula ou turma
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-              <span className="text-[11px] text-sky-700 bg-sky-50 border border-sky-200/60 px-2.5 py-1 rounded-full font-mono font-bold">
-                {beneficiariosConsultaCompleta.length} beneficiário(s) no seu escopo
-              </span>
-              <button
-                type="button"
-                onClick={abrirConsultaTodosAlunos}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white px-3 py-1.5 text-xs font-bold shadow-xs transition-all cursor-pointer active:scale-95"
-              >
-                <Users className="h-3.5 w-3.5" />
-                <span>Ver todos ({beneficiariosConsultaCompleta.length})</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="relative">
-            <Search className="absolute left-3.5 top-3.5 h-4 w-4 text-zinc-400" />
-            <input
-              type="text"
-              placeholder="Digite o nome, matrícula ou turma do beneficiário..."
-              value={buscaBeneficiario}
-              onChange={(e) => setBuscaBeneficiario(e.target.value)}
-              className="w-full rounded-xl border border-zinc-200 bg-zinc-50/60 pl-10 pr-10 py-3 text-xs font-semibold text-zinc-900 placeholder-zinc-400 focus:bg-white focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 transition-all shadow-2xs"
-            />
-            {buscaBeneficiario && (
-              <button
-                type="button"
-                onClick={() => setBuscaBeneficiario("")}
-                className="absolute right-3 top-3 rounded-full p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-600 transition-colors"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-
-          {/* RESULTADOS DINÂMICOS DA BUSCA */}
-          {buscaBeneficiario.trim() !== "" && (
-            <div className="mt-1 flex flex-col gap-2 max-h-72 overflow-y-auto divide-y divide-zinc-100 border-t border-zinc-100 pt-3 animate-in fade-in">
-              {beneficiariosFiltradosBusca.length === 0 ? (
-                <div className="py-6 text-center text-xs text-zinc-400 flex flex-col items-center justify-center gap-1">
-                  <AlertCircle className="h-5 w-5 text-zinc-300 mb-0.5" />
-                  <span>Nenhum beneficiário encontrado para &quot;{buscaBeneficiario}&quot;.</span>
-                </div>
-              ) : (
-                beneficiariosFiltradosBusca.map((b) => {
-                  const turmasDoAluno = (b.turmasInfo ?? []).filter((ti) => ti.turmaNome || ti.grupoNome);
-                  const primeiraTurma = turmasDoAluno[0];
-                  const primeiraTurmaId = primeiraTurma?.turmaId || primeiraTurma?.grupoId;
-                  const turmasLabel = turmasDoAluno
-                    .map((ti) => ti.turmaNome || ti.grupoNome)
-                    .filter(Boolean)
-                    .join(", ");
-                  const nucleoLabel = primeiraTurma?.nucleoNome || b.nucleoNome || nucleo?.identificacao || "Polo";
-
-                  return (
-                    <div
-                      key={b.id}
-                      className="pt-2.5 first:pt-0 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between group hover:bg-sky-50/50 p-2.5 rounded-xl transition-all border border-transparent hover:border-sky-200/60"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-sky-700 font-extrabold text-white text-xs shadow-2xs">
-                          {b.nomeCompleto.slice(0, 2).toUpperCase()}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <h4 className="font-extrabold text-zinc-900 text-xs truncate group-hover:text-sky-700 transition-colors">
-                              {b.nomeCompleto}
-                            </h4>
-                            <span className="text-[10px] font-mono font-bold text-zinc-500 bg-zinc-100 px-1.5 py-0.5 rounded">
-                              {b.matricula}
-                            </span>
-                            {turmasDoAluno.length === 0 && (
-                              <span className="text-[10px] font-bold text-amber-900 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded">
-                                Sem turma
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[11px] text-zinc-500 truncate mt-0.5">
-                            {turmasDoAluno.length > 0 ? (
-                              <span className="font-semibold text-sky-700">{turmasLabel}</span>
-                            ) : (
-                              <span className="font-semibold text-amber-700">Sem turma vinculada</span>
-                            )}
-                            {" · "}
-                            <span>📍 {nucleoLabel}</span>
-                          </p>
-                        </div>
-                      </div>
-
-                      {primeiraTurmaId && (
-                        <Link
-                          href={`/professor/chamada?turmaId=${primeiraTurmaId}`}
-                          className="self-start sm:self-auto shrink-0 rounded-xl bg-sky-600 hover:bg-sky-700 text-white px-3 py-1.5 text-[11px] font-bold transition-all shadow-2xs flex items-center gap-1.5 active:scale-95"
-                        >
-                          <Users className="h-3.5 w-3.5" />
-                          <span>Chamada</span>
-                        </Link>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          )}
-        </div>
       </div>
 
       {/* GRADE SEMANAL DE TREINOS UNIFICADA (HOJE NO TOPO + BLOCOS DA SEMANA) */}
