@@ -30,18 +30,21 @@ import {
   X,
   HelpCircle,
   Award,
+  ArrowRightLeft,
 } from "lucide-react";
 import { Button, Card, Badge, Input } from "@/components/ui";
 import { getDataHojeBrasil } from "@/lib/dateUtils";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useAuth } from "@/components/providers/AuthProvider";
 import {
+  areaProfessorApi,
   execucoesSessaoApi,
   professoresApi,
   turmasApi,
   type TurmaApi,
   type FuncionarioApi,
   type BeneficiarioApi,
+  type TurmaMesmoBlocoApi,
 } from "@/lib/api/services";
 import type { ExecucaoSessaoApi, BeneficiarioPresencaApi } from "@/lib/types/execucaoAula";
 import { ModalInformacoesAula } from "./ModalInformacoesAula";
@@ -54,6 +57,7 @@ interface ExecucaoSessaoClientProps {
   dataQuery: string;
   execucaoInicial: ExecucaoSessaoApi | null;
   presencasIniciais: BeneficiarioPresencaApi[];
+  turmasMesmoBloco?: TurmaMesmoBlocoApi[];
   autoStart?: boolean;
 }
 
@@ -116,6 +120,7 @@ export function ExecucaoSessaoClient({
   dataQuery,
   execucaoInicial,
   presencasIniciais,
+  turmasMesmoBloco = [],
   autoStart,
 }: ExecucaoSessaoClientProps) {
   const { toast } = useToast();
@@ -283,6 +288,103 @@ export function ExecucaoSessaoClient({
   const [salvandoPresencas, setSalvandoPresencas] = useState(false);
   const [uploadingFoto, setUploadingFoto] = useState(false);
   const [showInfoModal, setShowInfoModal] = useState(false);
+  const [turmasBlocoStatus, setTurmasBlocoStatus] = useState<TurmaMesmoBlocoApi[]>(turmasMesmoBloco);
+  const [proximaTurmaSelecionadaId, setProximaTurmaSelecionadaId] = useState<string>("");
+
+  useEffect(() => {
+    if (etapa !== "concluida") return;
+    let cancelled = false;
+    areaProfessorApi
+      .getTurmasMesmoBloco(turma.id, dataAula)
+      .then((lista) => {
+        if (!cancelled) {
+          setTurmasBlocoStatus(lista);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [etapa, turma.id, dataAula]);
+
+  const turmasPendentesMesmoBloco = useMemo(() => {
+    return turmasBlocoStatus.filter(
+      (t) =>
+        t.id !== turma.id &&
+        t.execucaoStatus !== "concluida" &&
+        t.execucaoStatus !== "pendente_aprovacao"
+    );
+  }, [turmasBlocoStatus, turma.id]);
+
+  const proximaTurmaBloco = useMemo(() => {
+    if (turmasPendentesMesmoBloco.length === 0) return null;
+    const encontrada = turmasPendentesMesmoBloco.find((t) => t.id === proximaTurmaSelecionadaId);
+    if (encontrada) return encontrada;
+    const emAndamento = turmasPendentesMesmoBloco.find((t) => t.execucaoStatus === "em_andamento");
+    return emAndamento ?? turmasPendentesMesmoBloco[0];
+  }, [turmasPendentesMesmoBloco, proximaTurmaSelecionadaId]);
+
+  const renderAlunoDisponivelCard = (b: BeneficiarioApi) => {
+    const isSel = novosSelecionadosIds.has(b.id);
+    const idade = calcularIdade(b.dataNascimento);
+    const outrasTurmas = getOutrasTurmasAtivas(b);
+    const emOutraTurma = outrasTurmas.length > 0;
+    const nomesOutrasTurmas = outrasTurmas
+      .map((t) => t.turmaNome || t.grupoNome)
+      .filter(Boolean)
+      .join(", ");
+
+    return (
+      <div
+        key={b.id}
+        onClick={() => toggleNovoAlunoPolo(b)}
+        className={`p-2.5 sm:p-3 rounded-xl border transition-all flex items-center justify-between gap-3 cursor-pointer select-none ${
+          isSel
+            ? "border-emerald-500 bg-emerald-50/70"
+            : emOutraTurma
+            ? "border-amber-200 bg-amber-50/30 hover:border-amber-300"
+            : "border-zinc-200 bg-white hover:border-zinc-300"
+        }`}
+      >
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-xs font-bold text-zinc-900 truncate">
+              {b.nomeCompleto}
+            </span>
+            {emOutraTurma ? (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 shrink-0">
+                Já na {nomesOutrasTurmas}
+              </span>
+            ) : (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200 shrink-0">
+                Sem turma
+              </span>
+            )}
+          </div>
+          <span className="text-[10px] sm:text-[11px] text-zinc-500 block mt-0.5">
+            {idade != null ? `${idade} anos` : "Idade N/I"} • Matrícula: {b.matricula}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleNovoAlunoPolo(b);
+          }}
+          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition shrink-0 ${
+            isSel
+              ? "bg-emerald-600 text-white"
+              : emOutraTurma
+              ? "border border-amber-300 bg-white text-amber-800 hover:bg-amber-100"
+              : "border border-zinc-300 bg-zinc-50 text-zinc-700 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300"
+          }`}
+        >
+          {isSel ? "✓ Adicionado" : emOutraTurma ? "⇄ Transferir" : "+ Adicionar à Turma"}
+        </button>
+      </div>
+    );
+  };
 
   // Cronômetro ao Vivo
   const [segundosDecorridos, setSegundosDecorridos] = useState(0);
@@ -407,31 +509,45 @@ export function ExecucaoSessaoClient({
   const dispensaFoto = beneficiariosTurma.length === 0 && isModoRegularizacao;
 
   // Alunos do polo disponíveis filtrados para a conferência/admissão (NÃO inclui os já enturmados)
+  const getOutrasTurmasAtivas = (b: BeneficiarioApi) =>
+    (b.turmasInfo ?? []).filter((ti) => (ti.turmaId || ti.grupoId) !== turma.id);
+
   const alunosConferenciaFiltrados = useMemo(() => {
     const termo = buscaConferencia.toLowerCase().trim();
-    return alunosDisponiveisPolo.filter((b) => {
-      const matchBusca =
-        !termo ||
-        b.nomeCompleto.toLowerCase().includes(termo) ||
-        b.matricula.toLowerCase().includes(termo);
-      if (!matchBusca) return false;
+    return alunosDisponiveisPolo
+      .filter((b) => {
+        const matchBusca =
+          !termo ||
+          b.nomeCompleto.toLowerCase().includes(termo) ||
+          b.matricula.toLowerCase().includes(termo);
+        if (!matchBusca) return false;
 
-      const isSel = novosSelecionadosIds.has(b.id);
-      if (filtroConferencia === "confirmados") return isSel;
-      if (filtroConferencia === "sem_turma") return !isSel;
-      return true;
-    }).sort((a, b) => {
-      const aSel = novosSelecionadosIds.has(a.id);
-      const bSel = novosSelecionadosIds.has(b.id);
-      if (aSel && !bSel) return -1;
-      if (!aSel && bSel) return 1;
-      return a.nomeCompleto.localeCompare(b.nomeCompleto, "pt-BR");
-    });
-  }, [alunosDisponiveisPolo, buscaConferencia, filtroConferencia, novosSelecionadosIds]);
+        const isSel = novosSelecionadosIds.has(b.id);
+        const temOutraTurma = getOutrasTurmasAtivas(b).length > 0;
+        if (filtroConferencia === "confirmados") return isSel;
+        if (filtroConferencia === "sem_turma") return !isSel && !temOutraTurma;
+        return true;
+      })
+      .sort((a, b) => {
+        const aSel = novosSelecionadosIds.has(a.id);
+        const bSel = novosSelecionadosIds.has(b.id);
+        if (aSel && !bSel) return -1;
+        if (!aSel && bSel) return 1;
+
+        const aOutra = getOutrasTurmasAtivas(a).length > 0;
+        const bOutra = getOutrasTurmasAtivas(b).length > 0;
+        if (!aOutra && bOutra) return -1;
+        if (aOutra && !bOutra) return 1;
+
+        return a.nomeCompleto.localeCompare(b.nomeCompleto, "pt-BR");
+      });
+  }, [alunosDisponiveisPolo, buscaConferencia, filtroConferencia, novosSelecionadosIds, turma.id]);
 
   const saldoSemTurmaConferencia = useMemo(() => {
-    return alunosDisponiveisPolo.filter((b) => !novosSelecionadosIds.has(b.id)).length;
-  }, [alunosDisponiveisPolo, novosSelecionadosIds]);
+    return alunosDisponiveisPolo.filter(
+      (b) => !novosSelecionadosIds.has(b.id) && getOutrasTurmasAtivas(b).length === 0
+    ).length;
+  }, [alunosDisponiveisPolo, novosSelecionadosIds, turma.id]);
 
   // Atualização do Cronômetro ao Vivo quando a aula estiver em andamento
   useEffect(() => {
@@ -1153,46 +1269,7 @@ export function ExecucaoSessaoClient({
                         Nenhum aluno encontrado para adicionar.
                       </div>
                     ) : (
-                      alunosConferenciaFiltrados.map((b) => {
-                        const isSel = novosSelecionadosIds.has(b.id);
-                        const idade = calcularIdade(b.dataNascimento);
-
-                        return (
-                          <div
-                            key={b.id}
-                            onClick={() => toggleNovoAlunoPolo(b)}
-                            className={`p-2.5 rounded-xl border transition-all flex items-center justify-between gap-3 cursor-pointer select-none ${
-                              isSel
-                                ? "border-emerald-500 bg-emerald-50/70"
-                                : "border-zinc-200 bg-white hover:border-zinc-300"
-                            }`}
-                          >
-                            <div className="min-w-0">
-                              <span className="text-xs font-bold text-zinc-900 truncate block">
-                                {b.nomeCompleto}
-                              </span>
-                              <span className="text-[10px] text-zinc-500">
-                                {idade != null ? `${idade} anos` : "Idade N/I"} • Matrícula: {b.matricula}
-                              </span>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleNovoAlunoPolo(b);
-                              }}
-                              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition shrink-0 ${
-                                isSel
-                                  ? "bg-emerald-600 text-white"
-                                  : "border border-zinc-300 bg-zinc-50 text-zinc-700 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300"
-                              }`}
-                            >
-                              {isSel ? "✓ Adicionado" : "+ Adicionar à Turma"}
-                            </button>
-                          </div>
-                        );
-                      })
+                      alunosConferenciaFiltrados.map(renderAlunoDisponivelCard)
                     )}
                   </div>
                 </div>
@@ -1236,46 +1313,7 @@ export function ExecucaoSessaoClient({
                     Nenhum {termoParticipante.toLowerCase()} encontrado no polo.
                   </div>
                 ) : (
-                  alunosConferenciaFiltrados.map((b) => {
-                    const isSel = novosSelecionadosIds.has(b.id);
-                    const idade = calcularIdade(b.dataNascimento);
-
-                    return (
-                      <div
-                        key={b.id}
-                        onClick={() => toggleNovoAlunoPolo(b)}
-                        className={`p-3 rounded-xl border transition-all flex items-center justify-between gap-3 cursor-pointer select-none ${
-                          isSel
-                            ? "border-emerald-500 bg-emerald-50/70"
-                            : "border-zinc-200 bg-white hover:border-zinc-300"
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <span className="text-xs sm:text-sm font-bold text-zinc-900 truncate block">
-                            {b.nomeCompleto}
-                          </span>
-                          <span className="text-[11px] text-zinc-500">
-                            {idade != null ? `${idade} anos` : "Idade não informada"} • Matrícula: {b.matricula}
-                          </span>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleNovoAlunoPolo(b);
-                          }}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition shrink-0 ${
-                            isSel
-                              ? "bg-emerald-600 text-white"
-                              : "border border-zinc-300 bg-white text-zinc-800 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300"
-                          }`}
-                        >
-                          {isSel ? "✓ Confirmado" : "+ É da Turma"}
-                        </button>
-                      </div>
-                    );
-                  })
+                  alunosConferenciaFiltrados.map(renderAlunoDisponivelCard)
                 )}
               </div>
             </div>
@@ -1294,7 +1332,7 @@ export function ExecucaoSessaoClient({
               <div className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
                 <span>
-                  <strong className="text-zinc-900">{saldoSemTurmaConferencia}</strong> outros no polo
+                  <strong className="text-zinc-900">{saldoSemTurmaConferencia}</strong> sem turma no polo
                 </span>
               </div>
             )}
@@ -2164,24 +2202,106 @@ export function ExecucaoSessaoClient({
             </div>
           )}
 
-          {/* AÇÕES DE SAÍDA */}
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-4 border-t border-zinc-100">
-            <Link
-              href="/professor"
-              className="w-full sm:w-auto px-6 py-3 rounded-xl bg-zinc-900 text-white font-bold text-xs hover:bg-zinc-800 transition-colors"
-            >
-              Voltar ao Painel do(a) {termoResponsavel}
-            </Link>
+          {/* PRÓXIMA AULA DO MESMO BLOCO & AÇÕES DE SAÍDA */}
+          {proximaTurmaBloco ? (
+            <div className="rounded-2xl border-2 border-emerald-300 bg-emerald-50/70 p-4 sm:p-5 flex flex-col gap-4 text-left">
+              <div>
+                <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 block">
+                  Mesmo Bloco ({horaInicioPrevista} às {horaFimPrevista})
+                </span>
+                <h3 className="text-base font-extrabold text-zinc-900 mt-0.5">
+                  Deseja iniciar a próxima aula deste bloco agora ou depois?
+                </h3>
+                <p className="text-xs text-zinc-600 mt-1">
+                  Próxima {termoGrupo.toLowerCase()} pendente neste horário:{" "}
+                  <strong className="text-zinc-900">{proximaTurmaBloco.nome}</strong>
+                  {" • "}
+                  {proximaTurmaBloco.vagasOcupadas} {termoParticipante.toLowerCase()}(s)
+                </p>
+              </div>
 
-            <button
-              type="button"
-              onClick={() => setShowInfoModal(true)}
-              className="w-full sm:w-auto px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs shadow-sm transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <FileText className="h-4 w-4" />
-              <span>Ver Informações da Aula</span>
-            </button>
-          </div>
+              {turmasPendentesMesmoBloco.length > 1 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {turmasPendentesMesmoBloco.map((tBloco) => {
+                    const selecionada = tBloco.id === proximaTurmaBloco.id;
+                    return (
+                      <button
+                        key={tBloco.id}
+                        type="button"
+                        onClick={() => setProximaTurmaSelecionadaId(tBloco.id)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                          selecionada
+                            ? "bg-emerald-600 text-white border-emerald-600 shadow-2xs"
+                            : "bg-white text-zinc-700 border-zinc-200 hover:border-emerald-300"
+                        }`}
+                      >
+                        {tBloco.nome} ({tBloco.vagasOcupadas})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                <Link
+                  href={`/professor/aula/${proximaTurmaBloco.id}?data=${dataAula}`}
+                  className="flex-1 flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-md shadow-emerald-600/20 transition-all"
+                >
+                  <Play className="h-4 w-4 fill-white" />
+                  <span>
+                    {proximaTurmaBloco.execucaoStatus === "em_andamento"
+                      ? `Continuar ${proximaTurmaBloco.nome} Agora`
+                      : `Iniciar ${proximaTurmaBloco.nome} Agora`}
+                  </span>
+                  <ChevronRight className="h-4 w-4" />
+                </Link>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    router.push("/professor");
+                    router.refresh();
+                  }}
+                  className="px-5 py-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white font-bold text-xs transition-colors cursor-pointer text-center"
+                >
+                  Depois (Voltar ao Início)
+                </button>
+              </div>
+
+              <div className="pt-2 border-t border-emerald-200/70 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setShowInfoModal(true)}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-700 hover:text-amber-800 cursor-pointer"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>Ver Informações da Aula Concluída</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-4 border-t border-zinc-100">
+              <button
+                type="button"
+                onClick={() => {
+                  router.push("/professor");
+                  router.refresh();
+                }}
+                className="w-full sm:w-auto px-6 py-3 rounded-xl bg-zinc-900 text-white font-bold text-xs hover:bg-zinc-800 transition-colors cursor-pointer"
+              >
+                Voltar ao Painel do(a) {termoResponsavel}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowInfoModal(true)}
+                className="w-full sm:w-auto px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs shadow-sm transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <FileText className="h-4 w-4" />
+                <span>Ver Informações da Aula</span>
+              </button>
+            </div>
+          )}
         </Card>
       )}
 
@@ -2273,95 +2393,125 @@ export function ExecucaoSessaoClient({
       )}
 
       {/* MODAL DE CONFIRMAÇÃO OBRIGATÓRIA DE ENTURMAÇÃO */}
-      {alunoPendenteConfirmacao && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-zinc-200 flex flex-col gap-4 animate-in fade-in zoom-in-95 duration-150">
-            {/* Cabeçalho do Modal */}
-            <div className="flex items-start gap-3.5">
-              <div className="w-11 h-11 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0 border border-amber-200">
-                <AlertTriangle className="w-5 h-5 text-amber-600" />
-              </div>
-              <div>
-                <h3 className="text-base font-black text-zinc-900 leading-tight">
-                  Confirmação de Enturmação
-                </h3>
-                <p className="text-xs text-zinc-500 mt-1">
-                  Verifique se o {termoParticipante.toLowerCase()} realmente pertence a esta turma e horário.
-                </p>
-              </div>
-            </div>
+      {alunoPendenteConfirmacao && (() => {
+        const outrasTurmasModal = getOutrasTurmasAtivas(alunoPendenteConfirmacao);
+        const emOutraTurmaModal = outrasTurmasModal.length > 0;
+        const nomesTurmasModal = outrasTurmasModal
+          .map((t) => t.turmaNome || t.grupoNome)
+          .filter(Boolean)
+          .join(", ");
 
-            {/* Detalhes do Aluno e da Turma */}
-            <div className="bg-zinc-50 border border-zinc-200 rounded-2xl p-4 space-y-3 text-xs">
-              <div>
-                <span className="text-[10px] font-black uppercase text-zinc-400 tracking-wider block">
-                  {termoParticipante} a Adicionar
-                </span>
-                <span className="font-bold text-zinc-900 text-sm block">
-                  {alunoPendenteConfirmacao.nomeCompleto}
-                </span>
-                <div className="flex items-center gap-2 mt-0.5 text-zinc-500 font-mono text-[11px]">
-                  <span>Matrícula: {alunoPendenteConfirmacao.matricula}</span>
-                  {alunoPendenteConfirmacao.dataNascimento && (
-                    <>
-                      <span>•</span>
-                      <span>{calcularIdade(alunoPendenteConfirmacao.dataNascimento)} anos</span>
-                    </>
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-zinc-200 flex flex-col gap-4 animate-in fade-in zoom-in-95 duration-150">
+              {/* Cabeçalho do Modal */}
+              <div className="flex items-start gap-3.5">
+                <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 border ${
+                  emOutraTurmaModal
+                    ? "bg-orange-100 text-orange-700 border-orange-200"
+                    : "bg-amber-100 text-amber-700 border-amber-200"
+                }`}>
+                  {emOutraTurmaModal ? (
+                    <ArrowRightLeft className="w-5 h-5 text-orange-600" />
+                  ) : (
+                    <AlertTriangle className="w-5 h-5 text-amber-600" />
                   )}
                 </div>
-              </div>
-
-              <div className="pt-2.5 border-t border-zinc-200/80 grid grid-cols-2 gap-2">
                 <div>
-                  <span className="text-[10px] font-black uppercase text-zinc-400 tracking-wider block">
-                    {termoGrupo} Destino
-                  </span>
-                  <span className="font-bold text-sky-900 truncate block">{turma.nome}</span>
-                </div>
-                <div>
-                  <span className="text-[10px] font-black uppercase text-zinc-400 tracking-wider block">
-                    Horário e Dias
-                  </span>
-                  <span className="font-bold text-sky-900 block">
-                    {diaSemanaAula} • {horaInicioPrevista} às {horaFimPrevista}
-                  </span>
+                  <h3 className="text-base font-black text-zinc-900 leading-tight">
+                    {emOutraTurmaModal ? "Confirmar Transferência de Turma" : "Confirmação de Enturmação"}
+                  </h3>
+                  <p className="text-xs text-zinc-500 mt-1">
+                    {emOutraTurmaModal
+                      ? `Este ${termoParticipante.toLowerCase()} já está matriculado em outra turma do núcleo (${nomesTurmasModal}).`
+                      : `Verifique se o ${termoParticipante.toLowerCase()} realmente pertence a esta turma e horário.`}
+                  </p>
                 </div>
               </div>
-            </div>
 
-            {/* Alerta Específico de Regra de Enturmação */}
-            <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-950 flex items-start gap-2.5">
-              <span className="text-base shrink-0">🛑</span>
-              <div className="leading-relaxed">
-                <strong>Atenção:</strong> Certifique-se de que este {termoParticipante.toLowerCase()} pertence <u>oficialmente</u> a esta turma e horário. Não adicione participantes de outros horários apenas porque estão no núcleo agora.
+              {/* Detalhes do Aluno e da Turma */}
+              <div className="bg-zinc-50 border border-zinc-200 rounded-2xl p-4 space-y-3 text-xs">
+                <div>
+                  <span className="text-[10px] font-black uppercase text-zinc-400 tracking-wider block">
+                    {termoParticipante} a Adicionar
+                  </span>
+                  <span className="font-bold text-zinc-900 text-sm block">
+                    {alunoPendenteConfirmacao.nomeCompleto}
+                  </span>
+                  <div className="flex items-center gap-2 mt-0.5 text-zinc-500 font-mono text-[11px]">
+                    <span>Matrícula: {alunoPendenteConfirmacao.matricula}</span>
+                    {alunoPendenteConfirmacao.dataNascimento && (
+                      <>
+                        <span>•</span>
+                        <span>{calcularIdade(alunoPendenteConfirmacao.dataNascimento)} anos</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="pt-2.5 border-t border-zinc-200/80 grid grid-cols-2 gap-2">
+                  <div>
+                    <span className="text-[10px] font-black uppercase text-zinc-400 tracking-wider block">
+                      {termoGrupo} Destino
+                    </span>
+                    <span className="font-bold text-sky-900 truncate block">{turma.nome}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-black uppercase text-zinc-400 tracking-wider block">
+                      Horário e Dias
+                    </span>
+                    <span className="font-bold text-sky-900 block">
+                      {diaSemanaAula} • {horaInicioPrevista} às {horaFimPrevista}
+                    </span>
+                  </div>
+                </div>
               </div>
-            </div>
 
-            {/* Botões de Ação */}
-            <div className="flex flex-col-reverse sm:flex-row items-center gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setAlunoPendenteConfirmacao(null)}
-                className="w-full sm:w-1/2 py-3 px-4 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-bold transition cursor-pointer text-center"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (alunoPendenteConfirmacao) {
-                    setNovosSelecionadosIds((prev) => new Set(prev).add(alunoPendenteConfirmacao.id));
-                    setAlunoPendenteConfirmacao(null);
-                  }
-                }}
-                className="w-full sm:w-1/2 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-md shadow-emerald-600/20 transition cursor-pointer text-center flex items-center justify-center gap-1.5"
-              >
-                <span>✓ Sim, é desta turma</span>
-              </button>
+              {/* Alerta Específico de Regra de Enturmação */}
+              {emOutraTurmaModal ? (
+                <div className="p-3 bg-orange-50 border border-orange-300 rounded-xl text-xs text-orange-950 flex items-start gap-2.5">
+                  <ArrowRightLeft className="h-4 w-4 text-orange-600 shrink-0 mt-0.5" />
+                  <div className="leading-relaxed">
+                    <strong>Atenção — Transferência:</strong> este {termoParticipante.toLowerCase()} está atualmente na{" "}
+                    <strong>{nomesTurmasModal}</strong>. Confirmar aqui irá{" "}
+                    <strong>transferi-lo</strong> dessa turma para a <strong>{turma.nome}</strong> (registrando o vínculo anterior como transferido).
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-950 flex items-start gap-2.5">
+                  <span className="text-base shrink-0">🛑</span>
+                  <div className="leading-relaxed">
+                    <strong>Atenção:</strong> Certifique-se de que este {termoParticipante.toLowerCase()} pertence <u>oficialmente</u> a esta turma e horário. Não adicione participantes de outros horários apenas porque estão no núcleo agora.
+                  </div>
+                </div>
+              )}
+
+              {/* Botões de Ação */}
+              <div className="flex flex-col-reverse sm:flex-row items-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setAlunoPendenteConfirmacao(null)}
+                  className="w-full sm:w-1/2 py-3 px-4 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-bold transition cursor-pointer text-center"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (alunoPendenteConfirmacao) {
+                      setNovosSelecionadosIds((prev) => new Set(prev).add(alunoPendenteConfirmacao.id));
+                      setAlunoPendenteConfirmacao(null);
+                    }
+                  }}
+                  className="w-full sm:w-1/2 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-md shadow-emerald-600/20 transition cursor-pointer text-center flex items-center justify-center gap-1.5"
+                >
+                  <span>{emOutraTurmaModal ? "⇄ Sim, transferir para cá" : "✓ Sim, é desta turma"}</span>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL DE INFORMAÇÕES DA AULA EXECUTADA */}
       {showInfoModal && (

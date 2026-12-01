@@ -34,13 +34,14 @@ export default async function AulaTurmaPage({ params, searchParams }: AulaTurmaP
 
   const nucleoId = turma.nucleoId || turma.nucleo?.id;
 
-  const [beneficiariosRes, beneficiariosPolo, funcionariosRes, execucaoExistente] = await Promise.all([
-    beneficiariosApi.list({ turmaId, limit: 200 }).catch(() => ({ data: [] })),
+  const [beneficiariosTurma, beneficiariosPolo, funcionariosRes, execucaoExistente, turmasMesmoBloco] = await Promise.all([
+    beneficiariosApi.listAll({ turmaId }).catch(() => []),
     nucleoId
       ? beneficiariosApi.listAll({ nucleoId }).catch(() => [])
       : Promise.resolve([]),
     funcionariosApi.list({ limit: 200 }).catch(() => ({ data: [] })),
     execucoesSessaoApi.getExecucao(turmaId, dataQuery).catch(() => null),
+    areaProfessorApi.getTurmasMesmoBloco(turmaId, dataQuery).catch(() => []),
   ]);
 
   const presencasIniciais = execucaoExistente
@@ -52,12 +53,13 @@ export default async function AulaTurmaPage({ params, searchParams }: AulaTurmaP
   return (
     <ExecucaoSessaoClient
       turma={turma}
-      beneficiarios={beneficiariosRes.data}
+      beneficiarios={beneficiariosTurma}
       beneficiariosPolo={beneficiariosPolo}
       funcionarios={funcionariosRes.data}
       dataQuery={dataQuery}
       execucaoInicial={execucaoExistente}
       presencasIniciais={presencasIniciais}
+      turmasMesmoBloco={turmasMesmoBloco}
       autoStart={autoStart}
     />
   );

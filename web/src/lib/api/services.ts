@@ -804,7 +804,10 @@ function parseSexoDisplay(s: string | null | undefined): string {
 }
 
 function mapBeneficiario(r: any): BeneficiarioApi {
-  const vinculosList = r.beneficiario_grupos ?? r.beneficiario_turmas ?? [];
+  const vinculosRaw = r.beneficiario_grupos ?? r.beneficiario_turmas ?? [];
+  const vinculosList = vinculosRaw.filter(
+    (bt: any) => (!bt?.status || bt.status === 'ativo') && !bt?.deleted_at
+  );
   const turmasInfo = vinculosList.map((bt: any) => {
     const t = bt.grupos || bt.turmas;
     return {
@@ -1842,8 +1845,32 @@ export const gruposApi = {
     if (error) {
       console.warn('[sincronizarConferenciaEnturmacao RPC error, fallback]', error);
       if (beneficiarioIds.length > 0) {
-        // Desativar matrículas ativas de alunos nesta turma que não foram conferidos
         try {
+          const { data: grupoRow } = await (sb.from('grupos') as any)
+            .select('nucleo_id')
+            .eq('id', turmaId)
+            .maybeSingle();
+
+          if (grupoRow?.nucleo_id) {
+            const { data: gruposNucleo } = await (sb.from('grupos') as any)
+              .select('id')
+              .eq('nucleo_id', grupoRow.nucleo_id)
+              .neq('id', turmaId);
+            const outrosGrupoIds = (gruposNucleo ?? []).map((g: any) => g.id).filter(Boolean);
+            if (outrosGrupoIds.length > 0) {
+              await (sb.from('beneficiario_grupos') as any)
+                .update({
+                  status: 'transferido',
+                  data_evasao: getDataHojeBrasil(),
+                  updated_at: new Date().toISOString(),
+                })
+                .in('beneficiario_id', beneficiarioIds)
+                .in('grupo_id', outrosGrupoIds)
+                .eq('status', 'ativo')
+                .is('deleted_at', null);
+            }
+          }
+
           await (sb.from('beneficiario_grupos') as any)
             .update({
               status: 'evadido',
@@ -1852,6 +1879,7 @@ export const gruposApi = {
             })
             .eq('grupo_id', turmaId)
             .eq('status', 'ativo')
+            .is('deleted_at', null)
             .not('beneficiario_id', 'in', `(${beneficiarioIds.join(',')})`);
         } catch (eDesv) {
           console.warn('[fallback desvinculacao error]', eDesv);
@@ -1862,6 +1890,8 @@ export const gruposApi = {
           beneficiario_id: bId,
           status: 'ativo',
           data_matricula: getDataHojeBrasil(),
+          data_evasao: null,
+          deleted_at: null,
         }));
         await (sb.from('beneficiario_grupos') as any).upsert(rows, {
           onConflict: 'beneficiario_id,grupo_id',
@@ -2071,6 +2101,7 @@ export const beneficiariosApi = {
         .from('beneficiario_grupos')
         .select('beneficiario_id')
         .eq('grupo_id', gid)
+        .eq('status', 'ativo')
         .is('deleted_at', null);
       if (eV) throw eV;
       beneficiarioIds = Array.from(new Set((vinculos ?? []).map((v) => v.beneficiario_id)));
@@ -2079,7 +2110,12 @@ export const beneficiariosApi = {
       const { data: turmas, error: eT } = await sb.from('grupos').select('id').eq('atividade_id', String(p.atividadeId));
       if (eT) throw eT;
       const turmaIds = (turmas ?? []).map((t) => t.id);
-      const { data: vinculos, error: eV } = await sb.from('beneficiario_grupos').select('beneficiario_id').in('grupo_id', turmaIds.length ? turmaIds : ['00000000-0000-0000-0000-000000000000']);
+      const { data: vinculos, error: eV } = await sb
+        .from('beneficiario_grupos')
+        .select('beneficiario_id')
+        .in('grupo_id', turmaIds.length ? turmaIds : ['00000000-0000-0000-0000-000000000000'])
+        .eq('status', 'ativo')
+        .is('deleted_at', null);
       if (eV) throw eV;
       beneficiarioIds = Array.from(new Set((vinculos ?? []).map((v) => v.beneficiario_id)));
       if (beneficiarioIds.length === 0) return { data: [], total: 0, page, limit };
@@ -2130,6 +2166,7 @@ export const beneficiariosApi = {
           .from('beneficiario_grupos')
           .select('beneficiario_id')
           .eq('grupo_id', gid)
+          .eq('status', 'ativo')
           .is('deleted_at', null)
           .range(from, to)
       );
@@ -2144,6 +2181,8 @@ export const beneficiariosApi = {
           .from('beneficiario_grupos')
           .select('beneficiario_id')
           .in('grupo_id', turmaIds.length ? turmaIds : ['00000000-0000-0000-0000-000000000000'])
+          .eq('status', 'ativo')
+          .is('deleted_at', null)
           .range(from, to)
       );
       beneficiarioIds = Array.from(new Set(vinculos.map((v: any) => v.beneficiario_id)));
@@ -3273,6 +3312,15 @@ export const dashboardApi = {
   },
 };
 
+export interface TurmaMesmoBlocoApi {
+  id: string;
+  nome: string;
+  vagasOcupadas: number;
+  horaInicio?: string;
+  horaFim?: string;
+  execucaoStatus?: ExecucaoSessaoApi['status'] | null;
+}
+
 export interface SlotAulaGrid {
   id: string;
   turmaId: string;
@@ -3786,6 +3834,117 @@ export const areaProfessorApi = {
 
     return (data ?? []).map((th: any) => mapGrupoHorarioSlot(th, { id: turmaId }));
   },
+
+  async getTurmasMesmoBloco(turmaId: string, dataAula: string): Promise<TurmaMesmoBlocoApi[]> {
+    if (!turmaId || !dataAula) return [];
+    const sb = await getSupabase();
+    const parts = dataAula.split('-').map(Number);
+    if (parts.length !== 3 || parts.some(isNaN)) return [];
+    const diaSemana = new Date(parts[0], parts[1] - 1, parts[2]).getDay();
+
+    const { data: grupoAtual } = await sb
+      .from('grupos')
+      .select('id, nucleo_id')
+      .eq('id', turmaId)
+      .is('deleted_at', null)
+      .maybeSingle();
+    if (!grupoAtual) return [];
+
+    const [titularRes, adicionalRes] = await Promise.all([
+      (sb.from('grupo_horarios') as any)
+        .select('id, grupo_id, nucleo_id, dia_semana, hora_inicio, hora_fim, grupos_adicionais_ids')
+        .eq('grupo_id', turmaId)
+        .eq('dia_semana', diaSemana),
+      (sb.from('grupo_horarios') as any)
+        .select('id, grupo_id, nucleo_id, dia_semana, hora_inicio, hora_fim, grupos_adicionais_ids')
+        .contains('grupos_adicionais_ids', [turmaId])
+        .eq('dia_semana', diaSemana),
+    ]);
+
+    const slotsDia = [...(titularRes.data ?? []), ...(adicionalRes.data ?? [])];
+    if (slotsDia.length === 0) return [];
+
+    const blocoIdsSet = new Set<string>();
+    const refSlot = slotsDia[0];
+    for (const s of slotsDia) {
+      if (s.grupo_id) blocoIdsSet.add(s.grupo_id);
+      if (Array.isArray(s.grupos_adicionais_ids)) {
+        for (const gid of s.grupos_adicionais_ids) {
+          if (gid) blocoIdsSet.add(gid);
+        }
+      }
+    }
+
+    // Fallback de segurança: incluir turmas do mesmo núcleo com exatamente o mesmo horário no dia
+    if (grupoAtual.nucleo_id && refSlot?.hora_inicio && refSlot?.hora_fim) {
+      const { data: mesmoHorario } = await (sb.from('grupo_horarios') as any)
+        .select('grupo_id, grupos_adicionais_ids')
+        .eq('nucleo_id', grupoAtual.nucleo_id)
+        .eq('dia_semana', diaSemana)
+        .eq('hora_inicio', refSlot.hora_inicio)
+        .eq('hora_fim', refSlot.hora_fim);
+
+      for (const s of mesmoHorario ?? []) {
+        if (s.grupo_id) blocoIdsSet.add(s.grupo_id);
+        if (Array.isArray(s.grupos_adicionais_ids)) {
+          for (const gid of s.grupos_adicionais_ids) {
+            if (gid) blocoIdsSet.add(gid);
+          }
+        }
+      }
+    }
+
+    const todosIds = Array.from(blocoIdsSet);
+    if (todosIds.length <= 1) return [];
+
+    const [{ data: gruposInfo }, { data: matriculas }, { data: execucoes }] = await Promise.all([
+      sb
+        .from('grupos')
+        .select('id, nome, tipo, nucleo_id')
+        .in('id', todosIds)
+        .is('deleted_at', null),
+      sb
+        .from('beneficiario_grupos')
+        .select('grupo_id')
+        .in('grupo_id', todosIds)
+        .eq('status', 'ativo')
+        .is('deleted_at', null),
+      (sb as any)
+        .from('execucoes_sessao')
+        .select('grupo_id, status, criado_em')
+        .in('grupo_id', todosIds)
+        .eq('data', dataAula)
+        .order('criado_em', { ascending: true }),
+    ]);
+
+    const ocupadosMap = new Map<string, number>();
+    for (const m of matriculas ?? []) {
+      ocupadosMap.set(m.grupo_id, (ocupadosMap.get(m.grupo_id) ?? 0) + 1);
+    }
+
+    const statusMap = new Map<string, ExecucaoSessaoApi['status']>();
+    for (const e of execucoes ?? []) {
+      if (e.status && e.status !== 'rejeitada') {
+        statusMap.set(e.grupo_id, e.status);
+      }
+    }
+
+    const horaIni = refSlot?.hora_inicio ? String(refSlot.hora_inicio).slice(0, 5) : undefined;
+    const horaFim = refSlot?.hora_fim ? String(refSlot.hora_fim).slice(0, 5) : undefined;
+
+    return (gruposInfo ?? [])
+      .filter((g: any) => !grupoAtual.nucleo_id || g.nucleo_id === grupoAtual.nucleo_id)
+      .filter((g: any) => g.tipo !== 'operacional' && !String(g.nome || '').toLowerCase().includes('planejamento'))
+      .sort((a: any, b: any) => String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR'))
+      .map((g: any) => ({
+        id: g.id,
+        nome: g.nome,
+        vagasOcupadas: ocupadosMap.get(g.id) ?? 0,
+        horaInicio: horaIni,
+        horaFim: horaFim,
+        execucaoStatus: statusMap.get(g.id) ?? null,
+      }));
+  },
 };
 
 export const professoresApi = areaProfessorApi;
@@ -4209,7 +4368,8 @@ export const execucoesSessaoApi = {
       .select('*')
       .in('grupo_id', turmaIds)
       .gte('data', dataInicio)
-      .lte('data', dataFim);
+      .lte('data', dataFim)
+      .order('criado_em', { ascending: true });
 
     if (error) throw error;
     return (data ?? []).map(mapExecucaoSessao);
