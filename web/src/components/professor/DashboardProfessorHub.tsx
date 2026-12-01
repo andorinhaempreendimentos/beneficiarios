@@ -35,7 +35,7 @@ import { useAuth } from "@/components/providers/AuthProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { GestaoMatriculasProfessor } from "./GestaoMatriculasProfessor";
 import { getDataHojeBrasil, formatDateBrasil } from "@/lib/dateUtils";
-import { GradeSemanalProfessor } from "./GradeSemanalProfessor";
+import { GradeSemanalProfessor, agruparBlocosDoDia } from "./GradeSemanalProfessor";
 import { ModalInformacoesAula } from "./ModalInformacoesAula";
 import { ModalConsultaAlunosProfessor } from "./ModalConsultaAlunosProfessor";
 import { GateHomologacaoGrade, type TurmaMontada, type SlotHorarioGrade } from "./GateHomologacaoGrade";
@@ -577,90 +577,10 @@ function checarHorarioEncerrou(turma: TurmaApi): { encerrado: boolean; motivo?: 
   const turmasHoje = turmasOrdenadas.filter(t => t.slots?.some((s: any) => s.dia === SIGLAS_DIA[hojeIndice]));
   const outrasTurmas = turmasOrdenadas.filter(t => !t.slots?.some((s: any) => s.dia === SIGLAS_DIA[hojeIndice]));
 
-  const blocosHoje = useMemo(() => {
-    const siglaHoje = SIGLAS_DIA[hojeIndice];
-    const fmtHoraSlot = (v: unknown, fallback: string) => {
-      if (v === undefined || v === null || v === "") return fallback;
-      const s = String(v);
-      return s.includes(":") ? s.slice(0, 5) : `${s.padStart(2, "0")}:00`;
-    };
-
-    const mapa = new Map<
-      string,
-      {
-        chave: string;
-        horaInicio: string;
-        horaFim: string;
-        atividadeNome?: string;
-        turmas: TurmaApi[];
-      }
-    >();
-
-    const adicionarAoBloco = (
-      horaInicio: string,
-      horaFim: string,
-      turmasLista: TurmaApi[],
-      atividadeNome?: string
-    ) => {
-      const chave = `${horaInicio}-${horaFim}`;
-      let bloco = mapa.get(chave);
-      if (!bloco) {
-        bloco = { chave, horaInicio, horaFim, atividadeNome, turmas: [] };
-        mapa.set(chave, bloco);
-      } else if (!bloco.atividadeNome && atividadeNome) {
-        bloco.atividadeNome = atividadeNome;
-      }
-      for (const t of turmasLista) {
-        if (!bloco.turmas.some((item) => item.id === t.id)) {
-          bloco.turmas.push(t);
-        }
-      }
-    };
-
-    const slotsDia = (slotsGrid ?? []).filter(
-      (s) => s.dia === siglaHoje || s.diaSemanaNum === hojeIndice
-    );
-
-    for (const s of slotsDia) {
-      const ids = s.turmasIds && s.turmasIds.length > 0 ? s.turmasIds : [s.turmaId];
-      const turmasDoSlot = ids
-        .map((id) => turmas.find((t) => t.id === id))
-        .filter(Boolean) as TurmaApi[];
-      if (turmasDoSlot.length === 0) continue;
-
-      adicionarAoBloco(
-        fmtHoraSlot(s.horaInicioRaw ?? s.inicio, "08:00"),
-        fmtHoraSlot(s.horaFimRaw ?? s.fim, "10:00"),
-        turmasDoSlot,
-        s.atividadeNome
-      );
-    }
-
-    // Garantir que nenhuma turma do dia fique de fora caso seu slot não esteja em slotsGrid
-    const turmasJaNoBloco = new Set<string>();
-    mapa.forEach((b) => b.turmas.forEach((t) => turmasJaNoBloco.add(t.id)));
-    for (const t of turmas) {
-      if (turmasJaNoBloco.has(t.id)) continue;
-      const slotsT = (t.slots ?? []).filter(
-        (s) => s.dia === siglaHoje || (s as { dia_semana?: number }).dia_semana === hojeIndice
-      );
-      for (const s of slotsT) {
-        adicionarAoBloco(
-          fmtHoraSlot(s.horaInicio ?? s.inicio, "08:00"),
-          fmtHoraSlot(s.horaFim ?? s.fim, "10:00"),
-          [t],
-          s.atividadeNome
-        );
-      }
-    }
-
-    return Array.from(mapa.values())
-      .map((b) => ({
-        ...b,
-        turmas: [...b.turmas].sort((a, c) => a.nome.localeCompare(c.nome, "pt-BR")),
-      }))
-      .sort((a, b) => a.horaInicio.localeCompare(b.horaInicio) || a.horaFim.localeCompare(b.horaFim));
-  }, [slotsGrid, turmas, hojeIndice]);
+  const blocosHoje = useMemo(
+    () => agruparBlocosDoDia(hojeIndice, SIGLAS_DIA[hojeIndice], slotsGrid ?? [], turmas),
+    [slotsGrid, turmas, hojeIndice]
+  );
 
   if (loading) {
     return (
@@ -1396,7 +1316,7 @@ function checarHorarioEncerrou(turma: TurmaApi): { encerrado: boolean; motivo?: 
         )}
       </div>
 
-      {/* 2. QUADRO DE GRADE SEMANAL DE TREINOS (MATRIZ IDENTICA AO EDITAR TURMAS) */}
+      {/* 2. QUADRO DE GRADE SEMANAL DE TREINOS (BLOCOS COMPACTOS POR DIA, HOJE NO TOPO) */}
       <div className="flex flex-col gap-3">
         <div>
           <h2 className="text-lg font-bold text-zinc-900 flex items-center gap-2">
@@ -1404,7 +1324,7 @@ function checarHorarioEncerrou(turma: TurmaApi): { encerrado: boolean; motivo?: 
             <span>Grade Semanal de Treinos do Professor</span>
           </h2>
           <div className="flex flex-col sm:flex-row sm:items-center gap-2 mt-1">
-            <p className="text-xs text-zinc-500 flex-1">Matriz de horários (Domingo a Sábado). Clique no bloco para registrar ponto, relatório e chamada.</p>
+            <p className="text-xs text-zinc-500 flex-1">Blocos de aulas organizados por dia, com o dia atual no topo e acesso rápido aos alunos.</p>
             <button
               type="button"
               onClick={() => setShowResumoSemana(true)}
@@ -1428,6 +1348,15 @@ function checarHorarioEncerrou(turma: TurmaApi): { encerrado: boolean; motivo?: 
           turmas={turmas}
           slotsGrid={slotsGrid ?? []}
           nucleo={nucleo}
+          mapaExecucoes={mapaExecucoes}
+          contagemAlunosPorTurma={contagemAlunosPorTurma}
+          onVerAlunos={abrirConsultaTurma}
+          onAbrirExecucaoConcluida={(turma, dataStr, exec) => {
+            setTurmaInfoModal(turma);
+            setDataInfoModal(dataStr);
+            setExecucaoInfoModal(exec);
+            setShowInfoModal(true);
+          }}
           onSelectSlot={(slot, turma, dataStr) => {
             const hojeStr = getDataHojeBrasil();
 
@@ -1448,7 +1377,7 @@ function checarHorarioEncerrou(turma: TurmaApi): { encerrado: boolean; motivo?: 
                 toast.error(`Prazo de retroatividade expirado. Limite: ${diasLimite} dia(s) atrás.`);
                 return;
               }
-              if (!nucleo?.permitirChamadaRetroativa) {
+              if (!nucleo?.permitirChamadaRetroativa && !turma.nucleo?.permitirChamadaRetroativa) {
                 toast.error("Este polo não permite chamada retroativa.");
                 return;
               }
