@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import {
   AlertTriangle,
   Calendar,
@@ -31,7 +32,6 @@ export interface BlocoHorarioAgrupado {
 interface GradeSemanalProfessorProps {
   turmas: TurmaApi[];
   slotsGrid: SlotAulaGrid[];
-  onSelectSlot: (slot: SlotAulaGrid, turma: TurmaApi, dataStr: string) => void;
   nucleo?: NucleoApi;
   mapaExecucoes?: Record<string, ExecucaoAulaApi>;
   contagemAlunosPorTurma?: Map<string, number>;
@@ -146,42 +146,13 @@ function getDomingoDaSemana(offset: number): Date {
   return domingo;
 }
 
-function criarSlotSintetico(
-  bloco: BlocoHorarioAgrupado,
-  turma: TurmaApi,
-  diaKey: string,
-  diaNum: number
-): SlotAulaGrid {
-  const inicioH = parseInt(bloco.horaInicio.split(":")[0], 10) || 8;
-  const fimH = parseInt(bloco.horaFim.split(":")[0], 10) || 10;
-  return {
-    id: `${turma.id}-${diaKey}-${bloco.horaInicio}`,
-    turmaId: turma.id,
-    turmaNome: turma.nome,
-    turmasIds: bloco.turmas.map((t) => t.id),
-    turmasNomes: bloco.turmas.map((t) => t.nome),
-    dia: diaKey as SlotAulaGrid["dia"],
-    diaSemanaNum: diaNum,
-    inicio: inicioH,
-    fim: fimH,
-    horaInicioRaw: bloco.horaInicio,
-    horaFimRaw: bloco.horaFim,
-    duracaoHoras: Math.max(1, fimH - inicioH),
-    atividadeId: turma.atividadeId,
-    atividadeNome: bloco.atividadeNome || turma.atividade?.nome,
-    nucleoId: turma.nucleoId,
-    nucleoNome: turma.nucleo?.identificacao,
-  };
-}
-
 /**
- * Visão semanal compacta dos blocos de aula do professor (sem grade horária vazia),
- * com abas por dia, filtro "Semana toda" e o dia atual sempre em primeiro no topo.
+ * Visão semanal unificada da área do professor em blocos por dia:
+ * coloca Hoje no topo, navega direto para a aula em 1 clique e mostra turmas sem horário quando existirem.
  */
 export function GradeSemanalProfessor({
   turmas,
   slotsGrid,
-  onSelectSlot,
   nucleo,
   mapaExecucoes = {},
   contagemAlunosPorTurma,
@@ -214,7 +185,6 @@ export function GradeSemanalProfessor({
 
   const domBase = useMemo(() => getDomingoDaSemana(semanaOffset), [semanaOffset]);
 
-  // Calcula os 7 dias da semana exibida e ordena colocando Hoje em 1º, futuros depois e passados por último
   const diasOrdenados = useMemo(() => {
     const lista = DIAS_SEMANA_META.map((col) => {
       const d = new Date(domBase);
@@ -238,7 +208,7 @@ export function GradeSemanalProfessor({
       return lista;
     }
 
-    // Prioridade na semana atual: Hoje (0) -> Próximos dias em ordem crescente (1) -> Passados mais recentes primeiro (2)
+    // Semana atual: Hoje em 1º -> Próximos dias em ordem crescente -> Passados mais recentes primeiro
     return [...lista].sort((a, b) => {
       const peso = (item: typeof a) => (item.isHoje ? 0 : item.isFuturo ? 1 : 2);
       const pa = peso(a);
@@ -267,13 +237,37 @@ export function GradeSemanalProfessor({
     return diasOrdenados.filter((d) => d.key === diaSelecionado);
   }, [diasOrdenados, diaSelecionado]);
 
+  const turmasComHorarioIds = useMemo(() => {
+    const ids = new Set<string>();
+    diasOrdenados.forEach((d) =>
+      d.blocos.forEach((b) => b.turmas.forEach((t) => ids.add(t.id)))
+    );
+    return ids;
+  }, [diasOrdenados]);
+
+  const turmasSemHorario = useMemo(
+    () =>
+      [...turmas]
+        .filter((t) => !turmasComHorarioIds.has(t.id))
+        .sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR")),
+    [turmas, turmasComHorarioIds]
+  );
+
   function getQtdAlunos(turma: TurmaApi): number {
     return contagemAlunosPorTurma?.get(turma.id) ?? turma.vagasOcupadas ?? 0;
   }
 
+  if (turmas.length === 0) {
+    return (
+      <div className="py-8 text-center text-sm text-zinc-500 bg-zinc-50 rounded-2xl border border-dashed border-zinc-200">
+        Nenhuma turma vinculada ao seu perfil.
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-3 rounded-2xl border border-zinc-200 bg-white p-3.5 sm:p-5 shadow-sm">
-      {/* Barra da semana (navegação retroativa só quando habilitada) */}
+      {/* Barra da semana (navegação retroativa quando habilitada) */}
       <div className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2">
         <button
           type="button"
@@ -300,7 +294,7 @@ export function GradeSemanalProfessor({
         </button>
       </div>
 
-      {/* Abas: Semana toda + Dias (com Hoje logo no início) */}
+      {/* Abas: Semana toda + Dias (Hoje no início) */}
       <div className="flex gap-2 overflow-x-auto pb-1">
         <button
           type="button"
@@ -478,7 +472,6 @@ export function GradeSemanalProfessor({
                           exec?.status === "concluida" ||
                           exec?.status === "pendente_aprovacao";
                         const emAndamento = exec?.status === "em_andamento";
-                        const slotRef = criarSlotSintetico(bloco, turma, dia.key, dia.num);
 
                         return (
                           <div
@@ -520,12 +513,12 @@ export function GradeSemanalProfessor({
                               </p>
                             </div>
 
-                            <div className="flex flex-wrap gap-1.5">
+                            <div className="flex flex-col gap-1.5">
                               {!isPlanejamento && onVerAlunos && (
                                 <button
                                   type="button"
                                   onClick={() => onVerAlunos(turma)}
-                                  className="flex-1 min-w-[105px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 px-2.5 py-1.5 text-[11px] font-bold text-sky-700 transition-colors cursor-pointer active:scale-95"
+                                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 px-3 py-1.5 text-xs font-bold text-sky-700 transition-colors cursor-pointer active:scale-95"
                                 >
                                   <Users className="h-3.5 w-3.5" />
                                   <span>Ver alunos ({qtdAlunos})</span>
@@ -535,42 +528,46 @@ export function GradeSemanalProfessor({
                               {foiConcluida && exec ? (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    if (onAbrirExecucaoConcluida) {
-                                      onAbrirExecucaoConcluida(turma, dia.dataStr, exec);
-                                    } else {
-                                      onSelectSlot(slotRef, turma, dia.dataStr);
-                                    }
-                                  }}
-                                  className="flex-1 min-w-[105px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 px-2.5 py-1.5 text-[11px] font-bold text-white transition-colors cursor-pointer active:scale-95"
+                                  onClick={() =>
+                                    onAbrirExecucaoConcluida?.(turma, dia.dataStr, exec)
+                                  }
+                                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 px-3 py-2 text-xs font-bold text-white transition-colors cursor-pointer active:scale-95"
                                 >
                                   <FileText className="h-3.5 w-3.5" />
-                                  <span>Informações</span>
+                                  <span>INFORMAÇÕES DA AULA</span>
                                 </button>
                               ) : dia.isHoje ? (
-                                <button
-                                  type="button"
-                                  onClick={() => onSelectSlot(slotRef, turma, dia.dataStr)}
-                                  className={`flex-1 min-w-[105px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-white transition-colors cursor-pointer active:scale-95 ${
+                                <Link
+                                  href={`/professor/aula/${turma.id}`}
+                                  className={`w-full inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold text-white transition-colors active:scale-95 ${
                                     emAndamento
                                       ? "bg-sky-600 hover:bg-sky-700"
                                       : isPlanejamento
                                       ? "bg-amber-500 hover:bg-amber-600"
+                                      : qtdAlunos === 0
+                                      ? "bg-sky-600 hover:bg-sky-700"
                                       : "bg-emerald-600 hover:bg-emerald-700"
                                   }`}
                                 >
                                   <PlayCircle className="h-3.5 w-3.5" />
-                                  <span>{emAndamento ? "Continuar" : "Iniciar"}</span>
-                                </button>
+                                  <span>
+                                    {emAndamento
+                                      ? "⏩ CONTINUAR AULA"
+                                      : isPlanejamento
+                                      ? "▶ INICIAR PLANEJAMENTO"
+                                      : qtdAlunos === 0
+                                      ? "▶ CONFERIR E INICIAR AULA"
+                                      : "▶ INICIAR AULA"}
+                                  </span>
+                                </Link>
                               ) : dia.isPassado && !dia.foraDoLimite && permitirRetroativa ? (
-                                <button
-                                  type="button"
-                                  onClick={() => onSelectSlot(slotRef, turma, dia.dataStr)}
-                                  className="flex-1 min-w-[105px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 px-2.5 py-1.5 text-[11px] font-bold text-white transition-colors cursor-pointer active:scale-95"
+                                <Link
+                                  href={`/professor/aula/${turma.id}?data=${dia.dataStr}`}
+                                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 px-3 py-2 text-xs font-bold text-white transition-colors active:scale-95"
                                 >
                                   <AlertTriangle className="h-3.5 w-3.5" />
                                   <span>Regularizar</span>
-                                </button>
+                                </Link>
                               ) : null}
                             </div>
                           </div>
@@ -582,6 +579,59 @@ export function GradeSemanalProfessor({
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Turmas vinculadas sem nenhum horário cadastrado na grade */}
+      {turmasSemHorario.length > 0 && (
+        <div className="mt-1 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-3.5 flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-zinc-600">
+              Turmas sem horário definido na grade
+            </span>
+            <span className="text-[11px] font-bold text-zinc-500">
+              {turmasSemHorario.length}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {turmasSemHorario.map((turma) => {
+              const isPlanejamento =
+                turma.tipo === "operacional" ||
+                turma.nome?.toLowerCase().includes("planejamento");
+              const qtdAlunos = getQtdAlunos(turma);
+
+              return (
+                <div
+                  key={turma.id}
+                  className="rounded-xl border border-zinc-200 bg-white p-3 flex flex-col justify-between gap-2.5"
+                >
+                  <div className="min-w-0">
+                    <strong className="text-sm font-extrabold text-zinc-900 truncate block">
+                      {turma.nome}
+                    </strong>
+                    <p className="text-[11px] text-zinc-500 mt-0.5 truncate">
+                      {turma.nucleo?.identificacao ||
+                        nucleo?.identificacao ||
+                        "Polo Esportivo"}
+                      {!isPlanejamento && ` • ${qtdAlunos} aluno(s)`}
+                    </p>
+                  </div>
+
+                  {!isPlanejamento && onVerAlunos && (
+                    <button
+                      type="button"
+                      onClick={() => onVerAlunos(turma)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 px-3 py-1.5 text-xs font-bold text-sky-700 transition-colors cursor-pointer active:scale-95"
+                    >
+                      <Users className="h-3.5 w-3.5" />
+                      <span>Ver alunos ({qtdAlunos})</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>
