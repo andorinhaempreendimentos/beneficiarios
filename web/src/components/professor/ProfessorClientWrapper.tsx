@@ -93,6 +93,7 @@ export function ProfessorClientWrapper({
   }));
 
   const beneficiariosDoProfessor = dadosSupabase?.beneficiarios ?? [];
+  const beneficiariosSemTurma = dadosSupabase?.beneficiariosSemTurma ?? [];
 
   const slotsGrid: SlotAulaGrid[] = dadosSupabase?.slotsGrid ?? [];
 
@@ -105,6 +106,7 @@ export function ProfessorClientWrapper({
       turmas={turmasDoProfessor}
       slotsGrid={slotsGrid}
       todosBeneficiarios={beneficiariosDoProfessor}
+      beneficiariosSemTurma={beneficiariosSemTurma}
       pontoHoje={dadosSupabase?.pontoHoje}
       totalBeneficiariosPolo={dadosSupabase?.totalBeneficiariosPolo}
       totalSemTurmaPolo={dadosSupabase?.totalSemTurmaPolo}

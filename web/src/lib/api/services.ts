@@ -3495,6 +3495,7 @@ export const areaProfessorApi = {
 
     const targetTurmaIds = turmasMapped.map((t) => t.id);
     let beneficiariosMapped: BeneficiarioApi[] = [];
+    const bMap = new Map<string, BeneficiarioApi>();
 
     if (targetTurmaIds.length > 0) {
       const { data: bTurmas } = await (sb.from('beneficiario_grupos') as any)
@@ -3507,12 +3508,37 @@ export const areaProfessorApi = {
         .eq('status', 'ativo');
 
       const ocupadosMap = new Map<string, number>();
-      const bMap = new Map<string, any>();
       (bTurmas ?? []).forEach((bt: any) => {
         const gid = bt.grupo_id || bt.turma_id;
+        if (!bt.beneficiarios || bt.beneficiarios.deleted_at) return;
+
         ocupadosMap.set(gid, (ocupadosMap.get(gid) ?? 0) + 1);
-        if (bt.beneficiarios) {
-          bMap.set(bt.beneficiarios.id, mapBeneficiario(bt.beneficiarios));
+
+        let mappedBen = bMap.get(bt.beneficiarios.id);
+        if (!mappedBen) {
+          mappedBen = mapBeneficiario(bt.beneficiarios);
+          bMap.set(bt.beneficiarios.id, mappedBen);
+        }
+
+        const turmaMeta = turmaMap.get(gid)?.mapped;
+        if (turmaMeta) {
+          const listaAtual = mappedBen.turmasInfo ?? [];
+          const jaPossui = listaAtual.some((item) => (item.grupoId || item.turmaId) === gid);
+          if (!jaPossui) {
+            mappedBen.turmasInfo = [
+              ...listaAtual,
+              {
+                grupoId: turmaMeta.id,
+                turmaId: turmaMeta.id,
+                grupoNome: turmaMeta.nome,
+                turmaNome: turmaMeta.nome,
+                nucleoId: turmaMeta.nucleoId,
+                nucleoNome: turmaMeta.nucleo?.identificacao,
+                atividadeId: turmaMeta.atividadeId || undefined,
+                atividadeNome: turmaMeta.atividade?.nome,
+              },
+            ];
+          }
         }
       });
       for (const tm of turmasMapped) {
@@ -3523,10 +3549,11 @@ export const areaProfessorApi = {
       beneficiariosMapped = Array.from(bMap.values());
     }
 
-    // Contagem real e transparente de beneficiários do Polo do Professor
+    // Contagem real e transparente de beneficiários do Polo do Professor (incluindo lista somente leitura dos sem turma)
     const poloId = funcionario?.nucleoId || turmasMapped[0]?.nucleoId;
     let totalBeneficiariosPolo = beneficiariosMapped.length;
     let totalSemTurmaPolo = 0;
+    let beneficiariosSemTurma: BeneficiarioApi[] = [];
 
     if (poloId) {
       try {
@@ -3541,18 +3568,22 @@ export const areaProfessorApi = {
         }
 
         const { data: bSemGrupo } = await (sb.from('beneficiarios') as any)
-          .select('id, beneficiario_grupos!left(id, status, deleted_at)')
+          .select('*, nucleos(identificacao), beneficiario_grupos!left(id, status, deleted_at)')
           .eq('nucleo_id', poloId)
           .eq('status', 'ativo')
           .is('deleted_at', null);
 
         if (bSemGrupo) {
-          totalSemTurmaPolo = bSemGrupo.filter((b: any) => {
+          const filtradosSemGrupo = bSemGrupo.filter((b: any) => {
             const gruposAtivos = (b.beneficiario_grupos ?? []).filter(
               (bg: any) => bg.status === 'ativo' && !bg.deleted_at
             );
             return gruposAtivos.length === 0;
-          }).length;
+          });
+          totalSemTurmaPolo = filtradosSemGrupo.length;
+          beneficiariosSemTurma = filtradosSemGrupo
+            .filter((b: any) => !bMap.has(b.id))
+            .map((b: any) => mapBeneficiario({ ...b, beneficiario_grupos: [] }));
         }
       } catch (errPolo) {
         console.warn('Erro ao consultar totais do polo do professor:', errPolo);
@@ -3607,6 +3638,7 @@ export const areaProfessorApi = {
       turmas: turmasMapped,
       slotsGrid,
       beneficiarios: beneficiariosMapped,
+      beneficiariosSemTurma,
       pontoHoje,
       totalBeneficiariosPolo,
       totalSemTurmaPolo,

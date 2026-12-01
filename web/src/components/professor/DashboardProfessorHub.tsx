@@ -37,6 +37,7 @@ import { GestaoMatriculasProfessor } from "./GestaoMatriculasProfessor";
 import { getDataHojeBrasil, formatDateBrasil } from "@/lib/dateUtils";
 import { GradeSemanalProfessor } from "./GradeSemanalProfessor";
 import { ModalInformacoesAula } from "./ModalInformacoesAula";
+import { ModalConsultaAlunosProfessor } from "./ModalConsultaAlunosProfessor";
 import { GateHomologacaoGrade, type TurmaMontada, type SlotHorarioGrade } from "./GateHomologacaoGrade";
 import type { FuncionarioApi, TurmaApi, NucleoApi, BeneficiarioApi, SlotAulaGrid, ExecucaoAulaApi } from "@/lib/api/services";
 import { areaProfessorApi, execucoesAulaApi, professoresApi, inscricoesApi } from "@/lib/api/services";
@@ -50,6 +51,7 @@ interface DashboardProfessorHubProps {
   turmas: TurmaApi[];
   slotsGrid?: SlotAulaGrid[];
   todosBeneficiarios: BeneficiarioApi[];
+  beneficiariosSemTurma?: BeneficiarioApi[];
   pontoHoje?: { entrada?: string; saida?: string; registrado: boolean };
   totalBeneficiariosPolo?: number;
   totalSemTurmaPolo?: number;
@@ -91,6 +93,7 @@ export function DashboardProfessorHub({
   turmas,
   slotsGrid = [],
   todosBeneficiarios,
+  beneficiariosSemTurma = [],
   pontoHoje,
   totalBeneficiariosPolo,
   totalSemTurmaPolo,
@@ -154,27 +157,71 @@ export function DashboardProfessorHub({
   // Data da aula selecionada para aplicacao/ponto (padrao YYYY-MM-DD hoje no Brasil)
   const [dataAula, setDataAula] = useState<string>(getDataHojeBrasil());
 
-  // Estado e filtro para busca dinâmica instantânea de beneficiários do professor
+  // Estado e filtro para busca dinâmica instantânea de beneficiários do professor (enturmados + sem turma)
   const [buscaBeneficiario, setBuscaBeneficiario] = useState("");
+  const [consultaModalAberto, setConsultaModalAberto] = useState(false);
+  const [turmaConsultaSelecionada, setTurmaConsultaSelecionada] = useState<TurmaApi | null>(null);
+
+  const beneficiariosConsultaCompleta = useMemo(() => {
+    const mapa = new Map<string, BeneficiarioApi>();
+    for (const b of todosBeneficiarios ?? []) {
+      mapa.set(b.id, b);
+    }
+    for (const b of beneficiariosSemTurma ?? []) {
+      if (!mapa.has(b.id)) {
+        mapa.set(b.id, b);
+      }
+    }
+    return Array.from(mapa.values());
+  }, [todosBeneficiarios, beneficiariosSemTurma]);
+
+  const contagemAlunosPorTurma = useMemo(() => {
+    const mapa = new Map<string, number>();
+    for (const b of todosBeneficiarios ?? []) {
+      const vistoNestaPessoa = new Set<string>();
+      for (const ti of b.turmasInfo ?? []) {
+        const tid = ti.grupoId || ti.turmaId;
+        if (tid && !vistoNestaPessoa.has(tid)) {
+          vistoNestaPessoa.add(tid);
+          mapa.set(tid, (mapa.get(tid) ?? 0) + 1);
+        }
+      }
+    }
+    return mapa;
+  }, [todosBeneficiarios]);
+
+  function abrirConsultaTurma(turma: TurmaApi) {
+    setTurmaConsultaSelecionada(turma);
+    setConsultaModalAberto(true);
+  }
+
+  function abrirConsultaTodosAlunos() {
+    setTurmaConsultaSelecionada(null);
+    setConsultaModalAberto(true);
+  }
 
   const beneficiariosFiltradosBusca = useMemo(() => {
     if (!buscaBeneficiario.trim()) return [];
     const termo = buscaBeneficiario.toLowerCase().trim();
-    return todosBeneficiarios.filter((b) => {
+    return beneficiariosConsultaCompleta.filter((b) => {
       const nome = b.nomeCompleto?.toLowerCase() || "";
       const mat = b.matricula?.toLowerCase() || "";
       const cpf = b.cpf?.toLowerCase() || "";
-      const turmasStr = (b.turmasInfo ?? []).map((t) => t.turmaNome?.toLowerCase() || "").join(" ");
+      const turmasStr = (b.turmasInfo ?? [])
+        .map((t) => (t.turmaNome || t.grupoNome || "").toLowerCase())
+        .join(" ");
+      const semTurmaLabel = (b.turmasInfo ?? []).length === 0 ? "sem turma" : "";
       const nucleoStr = b.nucleoNome?.toLowerCase() || "";
       return (
         nome.includes(termo) ||
         mat.includes(termo) ||
         cpf.includes(termo) ||
         turmasStr.includes(termo) ||
+        semTurmaLabel.includes(termo) ||
         nucleoStr.includes(termo)
       );
     });
-  }, [buscaBeneficiario, todosBeneficiarios]);
+  }, [buscaBeneficiario, beneficiariosConsultaCompleta]);
 
   // Estado da Modal de Ação da Atividade
   const [turmaModal, setTurmaModal] = useState<TurmaApi | null>(null);
@@ -964,12 +1011,22 @@ function checarHorarioEncerrou(turma: TurmaApi): { encerrado: boolean; motivo?: 
                 <span>Consulta Dinâmica de Beneficiários</span>
               </h2>
               <p className="text-xs text-zinc-500 mt-0.5">
-                Busque instantaneamente beneficiários das suas turmas por nome, matrícula ou polo
+                Busque instantaneamente alunos das suas turmas ou sem turma no polo por nome, matrícula ou turma
               </p>
             </div>
-            <span className="text-[11px] text-sky-700 bg-sky-50 border border-sky-200/60 px-2.5 py-1 rounded-full font-mono font-bold self-start sm:self-auto">
-              {todosBeneficiarios.length} beneficiário(s) no seu escopo
-            </span>
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+              <span className="text-[11px] text-sky-700 bg-sky-50 border border-sky-200/60 px-2.5 py-1 rounded-full font-mono font-bold">
+                {beneficiariosConsultaCompleta.length} beneficiário(s) no seu escopo
+              </span>
+              <button
+                type="button"
+                onClick={abrirConsultaTodosAlunos}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white px-3 py-1.5 text-xs font-bold shadow-xs transition-all cursor-pointer active:scale-95"
+              >
+                <Users className="h-3.5 w-3.5" />
+                <span>Ver todos ({beneficiariosConsultaCompleta.length})</span>
+              </button>
+            </div>
           </div>
 
           <div className="relative">
@@ -1002,7 +1059,15 @@ function checarHorarioEncerrou(turma: TurmaApi): { encerrado: boolean; motivo?: 
                 </div>
               ) : (
                 beneficiariosFiltradosBusca.map((b) => {
-                  const turmaInfo = b.turmasInfo?.[0];
+                  const turmasDoAluno = (b.turmasInfo ?? []).filter((ti) => ti.turmaNome || ti.grupoNome);
+                  const primeiraTurma = turmasDoAluno[0];
+                  const primeiraTurmaId = primeiraTurma?.turmaId || primeiraTurma?.grupoId;
+                  const turmasLabel = turmasDoAluno
+                    .map((ti) => ti.turmaNome || ti.grupoNome)
+                    .filter(Boolean)
+                    .join(", ");
+                  const nucleoLabel = primeiraTurma?.nucleoNome || b.nucleoNome || nucleo?.identificacao || "Polo";
+
                   return (
                     <div
                       key={b.id}
@@ -1020,18 +1085,27 @@ function checarHorarioEncerrou(turma: TurmaApi): { encerrado: boolean; motivo?: 
                             <span className="text-[10px] font-mono font-bold text-zinc-500 bg-zinc-100 px-1.5 py-0.5 rounded">
                               {b.matricula}
                             </span>
+                            {turmasDoAluno.length === 0 && (
+                              <span className="text-[10px] font-bold text-amber-900 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded">
+                                Sem turma
+                              </span>
+                            )}
                           </div>
                           <p className="text-[11px] text-zinc-500 truncate mt-0.5">
-                            <span className="font-semibold text-sky-700">{turmaInfo?.turmaNome || "Turma Vinculada"}</span>
+                            {turmasDoAluno.length > 0 ? (
+                              <span className="font-semibold text-sky-700">{turmasLabel}</span>
+                            ) : (
+                              <span className="font-semibold text-amber-700">Sem turma vinculada</span>
+                            )}
                             {" · "}
-                            <span>📍 {turmaInfo?.nucleoNome || b.nucleoNome || "Polo"}</span>
+                            <span>📍 {nucleoLabel}</span>
                           </p>
                         </div>
                       </div>
 
-                      {turmaInfo?.turmaId && (
+                      {primeiraTurmaId && (
                         <Link
-                          href={`/professor/chamada?turmaId=${turmaInfo.turmaId}`}
+                          href={`/professor/chamada?turmaId=${primeiraTurmaId}`}
                           className="self-start sm:self-auto shrink-0 rounded-xl bg-sky-600 hover:bg-sky-700 text-white px-3 py-1.5 text-[11px] font-bold transition-all shadow-2xs flex items-center gap-1.5 active:scale-95"
                         >
                           <Users className="h-3.5 w-3.5" />
@@ -1125,6 +1199,7 @@ function checarHorarioEncerrou(turma: TurmaApi): { encerrado: boolean; motivo?: 
                         const isPlanejamento =
                           turma.tipo === "operacional" ||
                           turma.nome?.toLowerCase().includes("planejamento");
+                        const qtdAlunos = contagemAlunosPorTurma.get(turma.id) ?? turma.vagasOcupadas ?? 0;
                         const chaveHoje = `${turma.id}-${hojeISO}`;
                         const execHoje = mapaExecucoes[chaveHoje];
                         const foiExecutada =
@@ -1172,56 +1247,69 @@ function checarHorarioEncerrou(turma: TurmaApi): { encerrado: boolean; motivo?: 
                                   <>
                                     {" • "}
                                     <span className="font-semibold text-zinc-700">
-                                      {turma.vagasOcupadas ?? 0} aluno(s)
+                                      {qtdAlunos} aluno(s)
                                     </span>
                                   </>
                                 )}
                               </p>
                             </div>
 
-                            {foiExecutada ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setTurmaInfoModal(turma);
-                                  setDataInfoModal(hojeISO);
-                                  setExecucaoInfoModal(execHoje);
-                                  setShowInfoModal(true);
-                                }}
-                                className="flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors active:scale-95 w-full bg-amber-600 hover:bg-amber-700 cursor-pointer"
-                              >
-                                <FileText className="h-4 w-4" />
-                                <span>INFORMAÇÕES DA AULA</span>
-                              </button>
-                            ) : emAndamento ? (
-                              <Link
-                                href={`/professor/aula/${turma.id}`}
-                                className="flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors active:scale-95 w-full bg-sky-600 hover:bg-sky-700"
-                              >
-                                <PlayCircle className="h-4 w-4" />
-                                <span>⏩ CONTINUAR AULA</span>
-                              </Link>
-                            ) : (
-                              <Link
-                                href={`/professor/aula/${turma.id}`}
-                                className={`flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors active:scale-95 w-full ${
-                                  isPlanejamento
-                                    ? "bg-amber-500 hover:bg-amber-600"
-                                    : (turma.vagasOcupadas ?? 0) === 0
-                                    ? "bg-sky-600 hover:bg-sky-700"
-                                    : "bg-emerald-600 hover:bg-emerald-700"
-                                }`}
-                              >
-                                <PlayCircle className="h-4 w-4" />
-                                <span>
-                                  {isPlanejamento
-                                    ? "▶ INICIAR PLANEJAMENTO"
-                                    : (turma.vagasOcupadas ?? 0) === 0
-                                    ? "▶ CONFERIR E INICIAR AULA"
-                                    : "▶ INICIAR AULA"}
-                                </span>
-                              </Link>
-                            )}
+                            <div className="flex flex-col gap-2">
+                              {!isPlanejamento && (
+                                <button
+                                  type="button"
+                                  onClick={() => abrirConsultaTurma(turma)}
+                                  className="flex items-center justify-center gap-2 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 hover:border-sky-300 px-4 py-2 text-xs font-bold text-sky-700 transition-colors active:scale-95 w-full cursor-pointer"
+                                >
+                                  <Users className="h-3.5 w-3.5" />
+                                  <span>Ver alunos ({qtdAlunos})</span>
+                                </button>
+                              )}
+
+                              {foiExecutada ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setTurmaInfoModal(turma);
+                                    setDataInfoModal(hojeISO);
+                                    setExecucaoInfoModal(execHoje);
+                                    setShowInfoModal(true);
+                                  }}
+                                  className="flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors active:scale-95 w-full bg-amber-600 hover:bg-amber-700 cursor-pointer"
+                                >
+                                  <FileText className="h-4 w-4" />
+                                  <span>INFORMAÇÕES DA AULA</span>
+                                </button>
+                              ) : emAndamento ? (
+                                <Link
+                                  href={`/professor/aula/${turma.id}`}
+                                  className="flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors active:scale-95 w-full bg-sky-600 hover:bg-sky-700"
+                                >
+                                  <PlayCircle className="h-4 w-4" />
+                                  <span>⏩ CONTINUAR AULA</span>
+                                </Link>
+                              ) : (
+                                <Link
+                                  href={`/professor/aula/${turma.id}`}
+                                  className={`flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors active:scale-95 w-full ${
+                                    isPlanejamento
+                                      ? "bg-amber-500 hover:bg-amber-600"
+                                      : qtdAlunos === 0
+                                      ? "bg-sky-600 hover:bg-sky-700"
+                                      : "bg-emerald-600 hover:bg-emerald-700"
+                                  }`}
+                                >
+                                  <PlayCircle className="h-4 w-4" />
+                                  <span>
+                                    {isPlanejamento
+                                      ? "▶ INICIAR PLANEJAMENTO"
+                                      : qtdAlunos === 0
+                                      ? "▶ CONFERIR E INICIAR AULA"
+                                      : "▶ INICIAR AULA"}
+                                  </span>
+                                </Link>
+                              )}
+                            </div>
                           </div>
                         );
                       })}
@@ -1235,30 +1323,62 @@ function checarHorarioEncerrou(turma: TurmaApi): { encerrado: boolean; motivo?: 
 
         {outrasTurmas.length > 0 && (
           <div className="flex flex-col gap-3 mt-2">
-            <h3 className="text-sm font-semibold uppercase tracking-wider text-zinc-400 px-1">
+            <h3 className="text-sm font-semibold uppercase tracking-wider text-zinc-500 px-1">
               Outras Turmas (sem aula hoje)
             </h3>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {outrasTurmas.map((turma) => (
-                <div key={turma.id} className="flex flex-col gap-3 rounded-2xl border border-zinc-200 bg-zinc-50/50 p-5 opacity-70">
-                  <div className="flex-1 min-w-0">
-                    <h3 className="font-bold text-zinc-700 truncate text-base">{turma.nome}</h3>
-                    <p className="text-xs text-zinc-400 mt-1 line-clamp-2">
-                      {turma.nucleo?.identificacao || nucleo?.identificacao || "Polo não especificado"}
-                    </p>
-                    <div className="mt-2 text-[11px] font-medium text-zinc-400 flex flex-wrap gap-1">
-                      {turma.slots?.map((s: any, idx: number) => (
-                        <span key={idx} className="bg-zinc-100 px-1.5 py-0.5 rounded">
-                          {s.dia} {datasSemanaDia[s.dia] || ''} {s.inicio}h-{s.fim}h
-                        </span>
-                      )) || <span>Sem horários definidos</span>}
+              {outrasTurmas.map((turma) => {
+                const isPlanejamento =
+                  turma.tipo === "operacional" ||
+                  turma.nome?.toLowerCase().includes("planejamento");
+                const qtdAlunos = contagemAlunosPorTurma.get(turma.id) ?? turma.vagasOcupadas ?? 0;
+
+                return (
+                  <div key={turma.id} className="flex flex-col justify-between gap-3 rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xs hover:border-sky-300 transition-all">
+                    <div className="min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="font-bold text-zinc-800 truncate text-base">{turma.nome}</h3>
+                        {isPlanejamento && (
+                          <span className="text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full border border-amber-300 shrink-0">
+                            Planejamento
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-zinc-500 mt-1 truncate">
+                        {turma.nucleo?.identificacao || nucleo?.identificacao || "Polo não especificado"}
+                        {!isPlanejamento && (
+                          <>
+                            {" • "}
+                            <span className="font-semibold text-zinc-700">{qtdAlunos} aluno(s)</span>
+                          </>
+                        )}
+                      </p>
+                      <div className="mt-2 text-[11px] font-medium text-zinc-500 flex flex-wrap gap-1">
+                        {turma.slots?.map((s: any, idx: number) => (
+                          <span key={idx} className="bg-zinc-100 px-1.5 py-0.5 rounded">
+                            {s.dia} {datasSemanaDia[s.dia] || ''} {s.inicio}h-{s.fim}h
+                          </span>
+                        )) || <span>Sem horários definidos</span>}
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      {!isPlanejamento && (
+                        <button
+                          type="button"
+                          onClick={() => abrirConsultaTurma(turma)}
+                          className="flex items-center justify-center gap-2 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 hover:border-sky-300 px-4 py-2 text-xs font-bold text-sky-700 transition-colors active:scale-95 w-full cursor-pointer"
+                        >
+                          <Users className="h-3.5 w-3.5" />
+                          <span>Ver alunos ({qtdAlunos})</span>
+                        </button>
+                      )}
+                      <div className="text-[11px] text-zinc-400 italic text-center">
+                        Disponível apenas nos dias da grade
+                      </div>
                     </div>
                   </div>
-                  <div className="text-[11px] text-zinc-400 italic text-center">
-                    Disponível apenas nos dias da grade
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -1763,6 +1883,23 @@ function checarHorarioEncerrou(turma: TurmaApi): { encerrado: boolean; motivo?: 
           turma={turmaInfoModal}
           dataAula={dataInfoModal}
           execucaoInicial={execucaoInfoModal as any}
+        />
+      )}
+
+      {/* MODAL SOMENTE LEITURA DE CONSULTA DE ALUNOS (POR TURMA OU TODOS) */}
+      {consultaModalAberto && (
+        <ModalConsultaAlunosProfessor
+          key={turmaConsultaSelecionada?.id ?? "todos"}
+          isOpen={consultaModalAberto}
+          onClose={() => {
+            setConsultaModalAberto(false);
+            setTurmaConsultaSelecionada(null);
+          }}
+          turmaInicial={turmaConsultaSelecionada}
+          turmas={turmas}
+          todosBeneficiarios={todosBeneficiarios}
+          beneficiariosSemTurma={beneficiariosSemTurma}
+          nucleo={nucleo}
         />
       )}
     </div>
