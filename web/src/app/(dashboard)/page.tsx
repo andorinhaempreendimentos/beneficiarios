@@ -12,6 +12,8 @@ import {
   turmasApi,
   organizacoesApi,
   objetosApi,
+  calcularOcupacaoPercentual,
+  isObjetoVigente,
   type DashboardResumo,
   type NucleoApi,
   type AtividadeApi,
@@ -28,9 +30,11 @@ import { normalizarNucleoLocalizacao } from "@/lib/location";
 import { MapaPolos } from "@/components/dashboard/MapaPolos";
 
 const VAZIO: DashboardResumo = {
-  beneficiariosAtivos: 0, totalBeneficiarios: 0, nucleosAtivos: 0, totalNucleos: 0, totalObjetos: 0, totalOrganizacoes: 0, funcionariosAtivos: 0,
-  funcionariosLicenca: 0, totalTurmas: 0, totalVagas: 0, totalOcupadas: 0, vagasLivres: 0,
-  ocupacaoGlobal: 0, totalModalidades: 0, topNucleos: [], distribuicaoPorModalidade: [], recentes: [],
+  beneficiariosAtivos: 0, totalBeneficiarios: 0, nucleosAtivos: 0, totalNucleos: 0,
+  totalObjetos: 0, objetosVigentes: 0, totalOrganizacoes: 0, organizacoesAtivas: 0,
+  funcionariosAtivos: 0, funcionariosLicenca: 0, totalTurmas: 0, totalVagas: 0,
+  totalOcupadas: 0, vagasLivres: 0, ocupacaoGlobal: 0, totalModalidades: 0,
+  topNucleos: [], distribuicaoPorModalidade: [], recentes: [],
 };
 
 export default function DashboardPage() {
@@ -75,21 +79,38 @@ export default function DashboardPage() {
     // Mapa de núcleos filtrados
     const mapaNucleosFiltrados = (rRaw.mapaNucleos || []).filter((n) => idsFiltrados.has(n.id));
 
-    // Top núcleos filtrados
-    const topNucleosFiltrados = rRaw.topNucleos.filter((tn) => idsFiltrados.has(tn.id));
-    const benefAtivosFiltrado = mapaNucleosFiltrados.reduce((acc, n) => acc + (n.totalMatriculados || 0), 0);
+    // Beneficiários únicos filtrados por núcleo (ativos e total)
+    const benefPorNucleo = rRaw.beneficiariosPorNucleo || {};
+    let benefAtivosFiltrado = 0;
+    let benefTotalFiltrado = 0;
+    for (const nid of idsFiltrados) {
+      const b = benefPorNucleo[nid];
+      if (b) {
+        benefAtivosFiltrado += b.ativos;
+        benefTotalFiltrado += b.total;
+      }
+    }
+
+    // Top núcleos filtrados (reordenados entre os núcleos do recorte selecionado)
+    const topNucleosFiltrados = nucleosFiltrados
+      .map((n) => ({
+        id: n.id,
+        identificacao: n.identificacao,
+        beneficiariosAtivos: benefPorNucleo[n.id]?.ativos ?? 0,
+      }))
+      .sort((a, b) => b.beneficiariosAtivos - a.beneficiariosAtivos)
+      .slice(0, 5);
 
     // Recentes por nucleoId (ID, não texto)
     const recentesFiltrados = rRaw.recentes.filter(
       (rec) => rec.nucleoId && idsFiltrados.has(rec.nucleoId)
     );
 
-    // Turmas e vagas filtradas (dados já existem em mapaNucleos)
+    // Turmas e vagas filtradas (somente matrículas ativas em turmas dos núcleos filtrados)
     const totalVagasFiltrado = mapaNucleosFiltrados.reduce((acc, n) => acc + n.totalVagas, 0);
     const totalOcupadasFiltrado = mapaNucleosFiltrados.reduce((acc, n) => acc + n.totalMatriculados, 0);
     const vagasLivresFiltrado = Math.max(0, totalVagasFiltrado - totalOcupadasFiltrado);
-    const ocupacaoFiltrada = totalVagasFiltrado > 0
-      ? Math.round((totalOcupadasFiltrado / totalVagasFiltrado) * 100) : 0;
+    const ocupacaoFiltrada = calcularOcupacaoPercentual(totalOcupadasFiltrado, totalVagasFiltrado);
 
     // Total de turmas filtradas
     const turmasPorNucleo = rRaw.turmasPorNucleo || {};
@@ -99,7 +120,7 @@ export default function DashboardPage() {
       if (tn) totalTurmasFiltrado += tn.total;
     }
 
-    // Funcionários filtrados por núcleo
+    // Funcionários filtrados por núcleo; inclui equipe sem núcleo fixo nos recortes macro (UF/cidade/org)
     const funcPorNucleo = rRaw.funcionariosPorNucleo || {};
     let funcAtivosFiltrado = 0;
     let funcLicencaFiltrado = 0;
@@ -110,9 +131,34 @@ export default function DashboardPage() {
         funcLicencaFiltrado += f.licenca;
       }
     }
+    if (nucleoId === "Todos" && nucleosFiltrados.length > 0 && rRaw.funcionariosSemNucleo) {
+      funcAtivosFiltrado += rRaw.funcionariosSemNucleo.ativos;
+      funcLicencaFiltrado += rRaw.funcionariosSemNucleo.licenca;
+    }
 
-    // Organizações únicas dos núcleos filtrados
+    // Organizações únicas e ativas dos núcleos filtrados
     const orgIdsFiltrados = new Set(nucleosFiltrados.map((n) => n.organizacaoId).filter(Boolean));
+    if (
+      orgIdsFiltrados.size === 0 &&
+      organizacaoId &&
+      organizacaoId !== "Todas" &&
+      estado === "Todos" &&
+      cidade === "Todas" &&
+      nucleoId === "Todos"
+    ) {
+      orgIdsFiltrados.add(organizacaoId);
+    }
+    const orgsFiltradas = (rRaw.organizacoes || []).filter((org) => orgIdsFiltrados.has(org.id));
+    const totalOrganizacoesFiltrado = orgIdsFiltrados.size;
+    const organizacoesAtivasFiltrado = orgsFiltradas.filter((org) => org.status === "ativa").length;
+
+    // Objetos e objetos vigentes vinculados às organizações filtradas
+    const objetoIdsDasOrgs = new Set(orgsFiltradas.map((org) => org.objetoId).filter(Boolean));
+    const objetosFiltrados = (rRaw.objetosResumo || []).filter(
+      (obj) => (obj.organizacaoId && orgIdsFiltrados.has(obj.organizacaoId)) || objetoIdsDasOrgs.has(obj.id)
+    );
+    const totalObjetosFiltrado = objetosFiltrados.length;
+    const objetosVigentesFiltrado = objetosFiltrados.filter((obj) => isObjetoVigente(obj)).length;
 
     // Distribuição por modalidade filtrada por turmas dos núcleos selecionados
     const matriculasPorTurma = rRaw.matriculasPorTurma || {};
@@ -158,9 +204,14 @@ export default function DashboardPage() {
 
     const rFiltrado: DashboardResumo = {
       ...rRaw,
+      totalObjetos: totalObjetosFiltrado,
+      objetosVigentes: objetosVigentesFiltrado,
+      totalOrganizacoes: totalOrganizacoesFiltrado,
+      organizacoesAtivas: organizacoesAtivasFiltrado,
       nucleosAtivos: nucleosAtivosCount,
       totalNucleos: nucleosFiltrados.length,
       beneficiariosAtivos: benefAtivosFiltrado,
+      totalBeneficiarios: benefTotalFiltrado,
       totalTurmas: totalTurmasFiltrado,
       totalVagas: totalVagasFiltrado,
       totalOcupadas: totalOcupadasFiltrado,
@@ -168,7 +219,6 @@ export default function DashboardPage() {
       ocupacaoGlobal: ocupacaoFiltrada,
       funcionariosAtivos: funcAtivosFiltrado,
       funcionariosLicenca: funcLicencaFiltrado,
-      totalOrganizacoes: orgIdsFiltrados.size,
       distribuicaoPorModalidade: distribuicaoFiltrada,
       topNucleos: topNucleosFiltrados,
       recentes: recentesFiltrados,
@@ -179,6 +229,8 @@ export default function DashboardPage() {
   }, [rawNucleos, rRaw, turmas, estado, cidade, organizacaoId, nucleoId]);
 
   const r = resumoFiltrado;
+  const semNucleoInclusosAtivos =
+    nucleoId === "Todos" && r.totalNucleos > 0 ? (r.funcionariosSemNucleo?.ativos ?? 0) : 0;
 
   return (
     <div className="flex flex-col gap-6">
@@ -212,7 +264,7 @@ export default function DashboardPage() {
               </div>
               <div className="flex items-center justify-between rounded-lg bg-sky-50/80 px-2.5 py-1.5 border border-sky-200/40 dark:bg-sky-950/30 dark:border-sky-900/40">
                 <span className="text-[11px] font-medium text-sky-700 dark:text-sky-400">Vigentes</span>
-                <span className="text-xs font-bold text-sky-800 dark:text-sky-300">{r.totalObjetos}</span>
+                <span className="text-xs font-bold text-sky-800 dark:text-sky-300">{r.objetosVigentes}</span>
               </div>
             </div>
             <Link
@@ -246,7 +298,7 @@ export default function DashboardPage() {
               </div>
               <div className="flex items-center justify-between rounded-lg bg-zinc-100/80 px-2.5 py-1.5 border border-zinc-200/50 dark:bg-zinc-800/50 dark:border-zinc-700/50">
                 <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">Ativas</span>
-                <span className="text-xs font-bold text-zinc-800 dark:text-zinc-200">{r.totalOrganizacoes}</span>
+                <span className="text-xs font-bold text-zinc-800 dark:text-zinc-200">{r.organizacoesAtivas}</span>
               </div>
             </div>
             <Link
@@ -390,7 +442,10 @@ export default function DashboardPage() {
           </div>
           <div className="flex flex-1 flex-col justify-between gap-3 p-3">
             <div className="grid grid-cols-2 gap-2">
-              <div className="flex items-center justify-between rounded-lg bg-emerald-50/80 px-2.5 py-1.5 border border-emerald-200/40 dark:bg-emerald-950/30 dark:border-emerald-900/40">
+              <div
+                className="flex items-center justify-between rounded-lg bg-emerald-50/80 px-2.5 py-1.5 border border-emerald-200/40 dark:bg-emerald-950/30 dark:border-emerald-900/40"
+                title={semNucleoInclusosAtivos > 0 ? `Inclui ${semNucleoInclusosAtivos} colaborador(es) sem núcleo fixo (administração)` : undefined}
+              >
                 <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">Contratados</span>
                 <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">{r.funcionariosAtivos}</span>
               </div>

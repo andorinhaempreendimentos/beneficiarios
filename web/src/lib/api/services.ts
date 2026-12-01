@@ -41,13 +41,25 @@ export interface Paginated<T> {
 
 export type QP = Record<string, string | number | boolean | string[] | undefined>;
 
+export interface DashboardObjetoResumo {
+  id: string;
+  status?: string;
+  tipoDuracao?: string;
+  dataInicio?: string;
+  dataTermino?: string;
+  dataEvento?: string;
+  organizacaoId?: string;
+}
+
 export interface DashboardResumo {
   beneficiariosAtivos: number;
   totalBeneficiarios: number;
   nucleosAtivos: number;
   totalNucleos: number;
   totalObjetos: number;
+  objetosVigentes: number;
   totalOrganizacoes: number;
+  organizacoesAtivas: number;
   funcionariosAtivos: number;
   funcionariosLicenca: number;
   totalTurmas: number;
@@ -61,8 +73,12 @@ export interface DashboardResumo {
   recentes: { id: string; nomeCompleto: string; nucleo?: string; nucleoId?: string; status: string; dataCadastro: string }[];
   // Dados granulares para filtragem por núcleo
   turmasPorNucleo?: Record<string, { total: number; vagas: number; ocupadas: number }>;
+  beneficiariosPorNucleo?: Record<string, { ativos: number; total: number }>;
+  beneficiariosSemNucleo?: { ativos: number; total: number };
   funcionariosPorNucleo?: Record<string, { ativos: number; licenca: number }>;
+  funcionariosSemNucleo?: { ativos: number; licenca: number };
   matriculasPorTurma?: Record<string, number>;
+  objetosResumo?: DashboardObjetoResumo[];
   mapaNucleos?: Array<{
     id: string;
     identificacao: string;
@@ -101,6 +117,8 @@ export interface DashboardResumo {
     id: string;
     nome: string;
     estado?: string;
+    status?: string;
+    objetoId?: string;
   }>;
 }
 
@@ -2963,50 +2981,79 @@ export const configuracoesApi = {
 
 // ── Dashboard ────────────────────────────────────────────────────────────
 
-function extrairOrganizacoes(nucleos: any[]): { id: string; nome: string; estado?: string }[] {
-  const orgMap = new Map<string, { id: string; nome: string; estado?: string }>();
-  for (const n of nucleos) {
-    if (n.organizacoes && !orgMap.has(n.organizacoes.id)) {
-      orgMap.set(n.organizacoes.id, {
-        id: n.organizacoes.id,
-        nome: n.organizacoes.nome,
-        estado: n.organizacoes.estado ?? undefined,
-      });
-    } else if (n.organizacao && !orgMap.has(n.organizacao.id)) {
-      orgMap.set(n.organizacao.id, {
-        id: n.organizacao.id,
-        nome: n.organizacao.nome,
-        estado: n.organizacao.estado ?? undefined,
-      });
-    }
+function getHojeLocalISO(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** Calcula a taxa percentual de ocupação preservando 1 casa decimal abaixo de 10%. */
+export function calcularOcupacaoPercentual(ocupadas: number, vagas: number): number {
+  if (vagas <= 0) return 0;
+  const calc = (ocupadas / vagas) * 100;
+  return calc < 10 ? Number(calc.toFixed(1)) : Math.round(calc);
+}
+
+/** Verifica se um objeto está ativo e dentro da janela de vigência na data atual. */
+export function isObjetoVigente(
+  obj: Pick<DashboardObjetoResumo, 'status' | 'tipoDuracao' | 'dataInicio' | 'dataTermino' | 'dataEvento'>,
+  hojeISO: string = getHojeLocalISO(),
+): boolean {
+  if (obj.status !== 'ativo') return false;
+  if (obj.tipoDuracao === 'pontual') {
+    return !obj.dataEvento || obj.dataEvento === hojeISO;
   }
-  return Array.from(orgMap.values()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  if (obj.dataInicio && hojeISO < obj.dataInicio) return false;
+  if (obj.dataTermino && hojeISO > obj.dataTermino) return false;
+  return true;
+}
+
+/** Resolve o núcleo principal do beneficiário priorizando vínculo direto e turmas ativas. */
+function extrairNucleoIdBeneficiario(b: any): string | undefined {
+  if (b.nucleo_id) return b.nucleo_id;
+  const bgList = b.beneficiario_grupos || b.beneficiario_turmas || [];
+  const bgAtivo = bgList.find((bg: any) => !bg?.deleted_at && (!bg?.status || bg.status === 'ativo'));
+  const alvo = bgAtivo || bgList[0];
+  return alvo?.grupos?.nucleo_id || alvo?.turmas?.nucleo_id || undefined;
 }
 
 function montarResumo(
-  totalBeneficiarios: number,
-  aprovados: any[],
+  beneficiarios: any[],
   nucleos: any[],
-  funcionarios: { status: string }[],
+  funcionarios: { status: string; nucleo_id?: string | null }[],
   turmas: { id: string; atividade_id?: string | null; vagas_totais: number }[],
   atividades: { id: string; nome: string; disponivel_pre_inscricao?: boolean }[],
-  matriculas: { grupo_id?: string; turma_id?: string }[],
+  matriculas: { grupo_id?: string; turma_id?: string; beneficiario_id?: string }[],
   recentes: any[],
-  totalObjetos: number = 0,
-  totalOrganizacoes: number = 0,
+  objetosRows: any[],
+  organizacoesRows: any[],
 ): DashboardResumo {
   const nucleoNome = new Map(nucleos.map((n) => [n.id, n.identificacao]));
+  const totalBeneficiarios = beneficiarios.length;
+  const aprovados = beneficiarios.filter((b) => b.status === 'ativo');
   const beneficiariosAtivos = aprovados.length;
+  const ativosIds = new Set(aprovados.map((b) => b.id));
 
   const porNucleo = new Map<string, number>();
-  for (const b of aprovados) {
-    let nid = b.nucleo_id;
-    const bgList = b.beneficiario_grupos || b.beneficiario_turmas;
-    if (!nid && bgList && bgList.length > 0) {
-      nid = bgList[0]?.grupos?.nucleo_id || bgList[0]?.turmas?.nucleo_id;
+  const beneficiariosPorNucleo: Record<string, { ativos: number; total: number }> = {};
+  const beneficiariosSemNucleo = { ativos: 0, total: 0 };
+
+  for (const b of beneficiarios) {
+    const nid = extrairNucleoIdBeneficiario(b);
+    const isAtivo = b.status === 'ativo';
+    if (!nid) {
+      beneficiariosSemNucleo.total++;
+      if (isAtivo) beneficiariosSemNucleo.ativos++;
+      continue;
     }
-    if (!nid) continue;
-    porNucleo.set(nid, (porNucleo.get(nid) ?? 0) + 1);
+    if (!beneficiariosPorNucleo[nid]) beneficiariosPorNucleo[nid] = { ativos: 0, total: 0 };
+    beneficiariosPorNucleo[nid].total++;
+    if (isAtivo) {
+      beneficiariosPorNucleo[nid].ativos++;
+      porNucleo.set(nid, (porNucleo.get(nid) ?? 0) + 1);
+    }
   }
 
   const topNucleos = nucleos
@@ -3019,44 +3066,40 @@ function montarResumo(
     .slice(0, 5);
 
   const nucleosAtivos = nucleos.filter((n) => n.em_funcionamento !== false).length;
-  const funcionariosAtivos = funcionarios.filter((f) => f.status === "ativo" || f.status === "contratado").length;
-  const funcionariosLicenca = funcionarios.filter((f) =>
-    f.status === "licenca_medica" || f.status === "licenca_maternidade" || f.status === "afastado_inss",
-  ).length;
 
-  // Funcionários por núcleo (para filtragem)
+  // Funcionários por núcleo e sem vínculo de núcleo (administração)
   const funcionariosPorNucleo: Record<string, { ativos: number; licenca: number }> = {};
+  const funcionariosSemNucleo = { ativos: 0, licenca: 0 };
+  let funcionariosAtivos = 0;
+  let funcionariosLicenca = 0;
+
   for (const f of funcionarios) {
-    const nid = (f as any).nucleo_id;
-    if (!nid) continue;
-    if (!funcionariosPorNucleo[nid]) funcionariosPorNucleo[nid] = { ativos: 0, licenca: 0 };
+    const nid = f.nucleo_id;
     const isAtivo = f.status === 'ativo' || f.status === 'contratado';
     const isLicenca = f.status === 'licenca_medica' || f.status === 'licenca_maternidade' || f.status === 'afastado_inss';
+    if (isAtivo) funcionariosAtivos++;
+    if (isLicenca) funcionariosLicenca++;
+    if (!nid) {
+      if (isAtivo) funcionariosSemNucleo.ativos++;
+      if (isLicenca) funcionariosSemNucleo.licenca++;
+      continue;
+    }
+    if (!funcionariosPorNucleo[nid]) funcionariosPorNucleo[nid] = { ativos: 0, licenca: 0 };
     if (isAtivo) funcionariosPorNucleo[nid].ativos++;
     if (isLicenca) funcionariosPorNucleo[nid].licenca++;
   }
 
   const ocupacaoPorTurma = new Map<string, number>();
   for (const m of matriculas) {
-    const gid = (m as any).grupo_id || (m as any).turma_id;
+    if (m.beneficiario_id && !ativosIds.has(m.beneficiario_id)) continue;
+    const gid = m.grupo_id || m.turma_id;
     if (gid) ocupacaoPorTurma.set(gid, (ocupacaoPorTurma.get(gid) ?? 0) + 1);
   }
 
   const totalVagas = turmas.reduce((acc, t) => acc + (t.vagas_totais || 0), 0);
-  const totalOcupadasDireta = turmas.reduce((acc, t) => acc + (ocupacaoPorTurma.get(t.id) ?? 0), 0);
-  // TODO(TEMPORÁRIO - MUDAR APÓS ENTURMAÇÃO TOTAL):
-  // Atualmente temos 1.126 beneficiários ativos cadastrados nos núcleos, mas apenas 604 estão
-  // formalmente vinculados em turmas A/B/C com pauta de chamada. Os outros 522 alunos estão nos polos
-  // aguardando a finalização da enturmação pelo coordenador.
-  // Por enquanto, consideramos o total de beneficiários ativos (1.126) como ocupação real das vagas
-  // para refletir os beneficiários que o projeto já atende, sem distorcer o dashboard com 1.806 vagas ociosas.
-  // Assim que todos os alunos forem 100% enturmados em turmas específicas, reverter para totalOcupadasDireta.
-  const totalOcupadas = Math.max(totalOcupadasDireta, beneficiariosAtivos);
+  const totalOcupadas = turmas.reduce((acc, t) => acc + (ocupacaoPorTurma.get(t.id) ?? 0), 0);
   const vagasLivres = Math.max(0, totalVagas - totalOcupadas);
-  const calcOcupacao = totalVagas > 0 ? (totalOcupadas / totalVagas) * 100 : 0;
-  const ocupacaoGlobal = calcOcupacao < 10
-    ? Number(calcOcupacao.toFixed(1))
-    : Math.round(calcOcupacao);
+  const ocupacaoGlobal = calcularOcupacaoPercentual(totalOcupadas, totalVagas);
 
   const turmasPorNucleo = new Map<string, { vagas: number; ids: string[]; atividadeIds: Set<string> }>();
   for (const t of turmas) {
@@ -3084,7 +3127,7 @@ function montarResumo(
 
   // Contagem por modalidade
   const contagemModalidade = new Map<string, number>();
-  if (totalOcupadasDireta > 0) {
+  if (totalOcupadas > 0) {
     for (const t of turmas) {
       if (t.atividade_id) {
         const count = ocupacaoPorTurma.get(t.id) ?? 0;
@@ -3092,13 +3135,9 @@ function montarResumo(
       }
     }
   } else {
-    // Fallback: alocação por núcleo da modalidade quando ainda não há enturmação específica (turma A/B/C)
+    // Fallback: alocação por núcleo da modalidade quando ainda não há enturmação específica
     for (const b of aprovados) {
-      let nid = b.nucleo_id;
-      const bgList = b.beneficiario_grupos || b.beneficiario_turmas;
-      if (!nid && bgList && bgList.length > 0) {
-        nid = bgList[0]?.grupos?.nucleo_id || bgList[0]?.turmas?.nucleo_id;
-      }
+      const nid = extrairNucleoIdBeneficiario(b);
       if (nid) {
         const atId = nucleoAtividadeMap.get(nid);
         if (atId) {
@@ -3124,14 +3163,10 @@ function montarResumo(
   const mapaNucleos = nucleos.map((n) => {
     const infoTurmas = turmasPorNucleo.get(n.id) || { vagas: 0, ids: [], atividadeIds: new Set<string>() };
     const vagasDoNucleo = infoTurmas.vagas;
-    let matriculadosDiretos = 0;
+    let matriculadosDoNucleo = 0;
     for (const tid of infoTurmas.ids) {
-      matriculadosDiretos += ocupacaoPorTurma.get(tid) || 0;
+      matriculadosDoNucleo += ocupacaoPorTurma.get(tid) || 0;
     }
-    // TODO(TEMPORÁRIO - MUDAR APÓS ENTURMAÇÃO TOTAL):
-    // Usamos o maior valor entre os formalmente enturmados e o total de alunos ativos cadastrados no núcleo (porNucleo)
-    const totalAlunosDoNucleo = porNucleo.get(n.id) || 0;
-    const matriculadosDoNucleo = Math.max(matriculadosDiretos, totalAlunosDoNucleo);
     const taxaOcupacao = vagasDoNucleo > 0 ? (matriculadosDoNucleo / vagasDoNucleo) * 100 : 0;
 
     const ativSet = new Set<string>(infoTurmas.atividadeIds);
@@ -3179,7 +3214,29 @@ function montarResumo(
     } : undefined,
   }));
 
-  const organizacoes = extrairOrganizacoes(nucleos);
+  const objetosResumo: DashboardObjetoResumo[] = objetosRows.map((o) => ({
+    id: o.id,
+    status: o.status ?? undefined,
+    tipoDuracao: o.tipo_duracao ?? undefined,
+    dataInicio: o.data_inicio ?? undefined,
+    dataTermino: o.data_termino ?? undefined,
+    dataEvento: o.data_evento ?? undefined,
+    organizacaoId: o.organizacao_id ?? undefined,
+  }));
+  const totalObjetos = objetosResumo.length;
+  const objetosVigentes = objetosResumo.filter((o) => isObjetoVigente(o)).length;
+
+  const organizacoes = organizacoesRows
+    .map((org) => ({
+      id: org.id,
+      nome: org.nome,
+      estado: org.estado ?? undefined,
+      status: org.status ?? undefined,
+      objetoId: org.objeto_id ?? undefined,
+    }))
+    .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  const totalOrganizacoes = organizacoes.length;
+  const organizacoesAtivas = organizacoes.filter((org) => org.status === 'ativa').length;
 
   // Construir turmasPorNucleo para o retorno
   const turmasPorNucleoMap: Record<string, { total: number; vagas: number; ocupadas: number }> = {};
@@ -3207,7 +3264,9 @@ function montarResumo(
     nucleosAtivos,
     totalNucleos: nucleos.length,
     totalObjetos,
+    objetosVigentes,
     totalOrganizacoes,
+    organizacoesAtivas,
     funcionariosAtivos,
     funcionariosLicenca,
     totalTurmas: turmas.length,
@@ -3220,25 +3279,34 @@ function montarResumo(
     distribuicaoPorModalidade,
     mapaNucleos,
     nucleosDetalhados,
+    objetosResumo,
     organizacoes,
     turmasPorNucleo: turmasPorNucleoMap,
+    beneficiariosPorNucleo,
+    beneficiariosSemNucleo,
     funcionariosPorNucleo,
+    funcionariosSemNucleo,
     matriculasPorTurma: matriculasPorTurmaMap,
     recentes: recentes.map((b) => {
-      let nomeDoNucleo = b.nucleo_id ? nucleoNome.get(b.nucleo_id) : undefined;
-      if (!nomeDoNucleo && b.nucleos?.identificacao) {
-        nomeDoNucleo = b.nucleos.identificacao;
-      }
-      if (!nomeDoNucleo && b.beneficiario_turmas && b.beneficiario_turmas.length > 0) {
-        nomeDoNucleo = b.beneficiario_turmas[0]?.turmas?.nucleos?.identificacao;
-      }
+      const bgList = b.beneficiario_grupos || b.beneficiario_turmas || [];
+      const bgAtivo = bgList.find((bg: any) => !bg?.deleted_at && (!bg?.status || bg.status === 'ativo')) || bgList[0];
+      const nomeDoNucleo =
+        (b.nucleo_id ? nucleoNome.get(b.nucleo_id) : undefined) ||
+        b.nucleos?.identificacao ||
+        bgAtivo?.grupos?.nucleos?.identificacao ||
+        bgAtivo?.turmas?.nucleos?.identificacao;
+      const nucleoIdResolvido =
+        b.nucleo_id ||
+        bgAtivo?.grupos?.nucleo_id ||
+        bgAtivo?.turmas?.nucleo_id ||
+        undefined;
       return {
         id: b.id,
         nomeCompleto: b.nome_completo,
         status: b.status,
         dataCadastro: b.data_cadastro || b.created_at,
         nucleo: nomeDoNucleo || "—",
-        nucleoId: b.nucleo_id || undefined,
+        nucleoId: nucleoIdResolvido,
       };
     }),
   };
@@ -3248,8 +3316,7 @@ export const dashboardApi = {
   async resumo(): Promise<DashboardResumo> {
     const sb = createClient();
     const [
-      totalRes,
-      aprovadosData,
+      beneficiariosData,
       nucleosRes,
       funcionariosRes,
       turmasRes,
@@ -3259,13 +3326,11 @@ export const dashboardApi = {
       objetosRes,
       organizacoesRes,
     ] = await Promise.all([
-      sb.from('beneficiarios').select('id', { count: 'exact', head: true }).is('deleted_at', null),
       fetchAllInBatches((from, to) =>
         sb
           .from('beneficiarios')
-          .select('id, nucleo_id, beneficiario_grupos(grupos(nucleo_id))')
+          .select('id, status, nucleo_id, beneficiario_grupos(status, deleted_at, grupos(nucleo_id))')
           .is('deleted_at', null)
-          .eq('status', 'ativo')
           .order('id', { ascending: true })
           .range(from, to)
       ),
@@ -3276,38 +3341,38 @@ export const dashboardApi = {
       fetchAllInBatches((from, to) =>
         sb
           .from('beneficiario_grupos')
-          .select('grupo_id')
+          .select('grupo_id, beneficiario_id')
           .is('deleted_at', null)
+          .eq('status', 'ativo')
           .order('id', { ascending: true })
           .range(from, to)
       ),
       sb.from('beneficiarios')
-        .select('id, nome_completo, status, data_cadastro, created_at, nucleo_id, nucleos(identificacao), beneficiario_grupos(grupos(nucleos(identificacao)))')
+        .select('id, nome_completo, status, data_cadastro, created_at, nucleo_id, nucleos(identificacao), beneficiario_grupos(status, deleted_at, grupos(nucleo_id, nucleos(identificacao)))')
         .is('deleted_at', null)
         .order('created_at', { ascending: false })
         .limit(5),
-      sb.from('objetos').select('id', { count: 'exact', head: true }).is('deleted_at', null),
-      sb.from('organizacoes').select('id', { count: 'exact', head: true }).is('deleted_at', null),
+      sb.from('objetos').select('id, status, tipo_duracao, data_inicio, data_termino, data_evento, organizacao_id').is('deleted_at', null),
+      sb.from('organizacoes').select('id, nome, status, objeto_id, cidade, estado').is('deleted_at', null),
     ]);
 
     for (const r of [
-      totalRes, nucleosRes, funcionariosRes, turmasRes,
+      nucleosRes, funcionariosRes, turmasRes,
       atividadesRes, recentesRes, objetosRes, organizacoesRes,
     ]) {
       if (r.error) throw r.error;
     }
 
     return montarResumo(
-      totalRes.count ?? 0,
-      aprovadosData ?? [],
+      beneficiariosData ?? [],
       nucleosRes.data ?? [],
       funcionariosRes.data ?? [],
       turmasRes.data ?? [],
       atividadesRes.data ?? [],
       matriculasData ?? [],
       recentesRes.data ?? [],
-      objetosRes.count ?? 0,
-      organizacoesRes.count ?? 0,
+      objetosRes.data ?? [],
+      organizacoesRes.data ?? [],
     );
   },
 };
