@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { FORMULARIOS_PUBLICOS } from "@/lib/config/formularios";
+import { respostaFormularioEncerrado } from "@/lib/api/formularioEncerrado";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -79,6 +81,9 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  if (!FORMULARIOS_PUBLICOS.conferenciaProfessores) {
+    return respostaFormularioEncerrado();
+  }
   try {
     const body = await req.json();
     const {

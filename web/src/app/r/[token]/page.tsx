@@ -3,6 +3,8 @@
 import React, { useState, useEffect, Suspense } from 'react'
 import { useParams, useSearchParams } from 'next/navigation'
 import { dbService, decodeMatricula, type Pesquisa, type Pergunta, type Objeto, type Lider, type Fluxo } from '@/services/pesquisasDb'
+import { FormularioEncerradoScreen } from '@/components/shared/FormularioEncerradoScreen'
+import { FORMULARIOS_PUBLICOS } from '@/lib/config/formularios'
 import { 
   CheckCircle2, 
   ChevronRight, 
@@ -1392,6 +1394,9 @@ function ResponderContent() {
 }
 
 export default function ResponderPage() {
+  if (!FORMULARIOS_PUBLICOS.pesquisaCampo) {
+    return <FormularioEncerradoScreen />
+  }
   return (
     <Suspense fallback={
       <div className="flex h-screen w-screen items-center justify-center bg-zinc-50 dark:bg-zinc-950">

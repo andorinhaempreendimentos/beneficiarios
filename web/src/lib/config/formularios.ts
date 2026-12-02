@@ -14,3 +14,14 @@ export const FORMULARIOS_CONFERENCIA_ALUNOS = {
   cadastroAlunosProfessor: false,
   conferenciaBeneficiarios: false,
 } as const;
+
+/**
+ * Demais formulários públicos desativados sem exclusão de código ou dados:
+ * - `conferenciaProfessores`: "Conferência antiga de horários dos professores" (/conferencia-professores)
+ * - `pesquisaCampo`: "Pesquisas de campo" (/r/[token])
+ */
+export const FORMULARIOS_PUBLICOS = {
+  ...FORMULARIOS_CONFERENCIA_ALUNOS,
+  conferenciaProfessores: false,
+  pesquisaCampo: false,
+} as const;

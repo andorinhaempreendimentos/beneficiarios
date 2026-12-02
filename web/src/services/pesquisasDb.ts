@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/client";
+import { FORMULARIOS_PUBLICOS } from "@/lib/config/formularios";
 
 const supabase: any = createClient();
 
@@ -470,6 +471,9 @@ export const dbService = {
       turmaId?: string;
     }
   ): Promise<void> {
+    if (!FORMULARIOS_PUBLICOS.pesquisaCampo) {
+      throw new Error("Formulário encerrado. Novos envios estão desabilitados.");
+    }
     const payload: any = {
       pesquisa_id: pesquisaId,
       fingerprint,

@@ -21,6 +21,8 @@ import {
   Search,
 } from "lucide-react";
 import { useDicionario } from "@/components/providers/DictionaryProvider";
+import { FormularioEncerradoScreen } from "@/components/shared/FormularioEncerradoScreen";
+import { FORMULARIOS_PUBLICOS } from "@/lib/config/formularios";
 
 interface Nucleo {
   id: string;
@@ -336,6 +338,13 @@ function AgeSelect({
 }
 
 export default function ConferenciaProfessoresPage() {
+  if (!FORMULARIOS_PUBLICOS.conferenciaProfessores) {
+    return <FormularioEncerradoScreen />;
+  }
+  return <ConferenciaProfessoresConteudo />;
+}
+
+function ConferenciaProfessoresConteudo() {
   const { t } = useDicionario();
   const termoProfessor = t("termoResponsavel", "Professor");
   const termoProfessores = t("termoResponsaveis", "Professores");
