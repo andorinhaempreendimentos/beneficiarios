@@ -2,6 +2,8 @@
 
 import { useEffect, useState, useMemo, use } from "react";
 import Link from "next/link";
+import { FormularioEncerradoScreen } from "@/components/shared/FormularioEncerradoScreen";
+import { FORMULARIOS_CONFERENCIA_ALUNOS } from "@/lib/config/formularios";
 import {
   School,
   Users,
@@ -67,7 +69,16 @@ interface AlunoNovo {
   turmaSugeridaId?: string;
 }
 
-export default function ConferenciaBeneficiariosPage({
+export default function ConferenciaBeneficiariosPage(props: {
+  params: Promise<{ nucleoId: string }>;
+}) {
+  if (!FORMULARIOS_CONFERENCIA_ALUNOS.conferenciaBeneficiarios) {
+    return <FormularioEncerradoScreen />;
+  }
+  return <ConferenciaBeneficiariosConteudo {...props} />;
+}
+
+function ConferenciaBeneficiariosConteudo({
   params,
 }: {
   params: Promise<{ nucleoId: string }>;

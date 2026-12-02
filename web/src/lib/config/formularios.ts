@@ -1,0 +1,16 @@
+/**
+ * Controle central de ativação dos "formulários antigos de conferência de alunos"
+ * ("links antigos de conferência").
+ *
+ * Para reativar qualquer um deles sem alterar fluxo nem perder histórico,
+ * basta mudar o respectivo valor de `false` para `true`:
+ *
+ * - `cadastroAlunosResponsavel`: "Formulário dos pais/responsáveis" (/cadastro-alunos/[nucleoId]/responsavel)
+ * - `cadastroAlunosProfessor`: "Formulário de cadastro dos professores" (/cadastro-alunos/[nucleoId])
+ * - `conferenciaBeneficiarios`: "Formulário de conferência de alunos dos professores" (/conferencia-beneficiarios/[nucleoId])
+ */
+export const FORMULARIOS_CONFERENCIA_ALUNOS = {
+  cadastroAlunosResponsavel: false,
+  cadastroAlunosProfessor: false,
+  conferenciaBeneficiarios: false,
+} as const;

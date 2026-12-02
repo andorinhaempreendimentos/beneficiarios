@@ -1,6 +1,8 @@
 "use client";
 
 import { use, useEffect, useState, useMemo } from "react";
+import { FormularioEncerradoScreen } from "@/components/shared/FormularioEncerradoScreen";
+import { FORMULARIOS_CONFERENCIA_ALUNOS } from "@/lib/config/formularios";
 import {
   Users,
   UserPlus,
@@ -76,7 +78,16 @@ function formatarCpf(valor: string): string {
   return `${nums.slice(0, 3)}.${nums.slice(3, 6)}.${nums.slice(6, 9)}-${nums.slice(9, 11)}`;
 }
 
-export default function PaginaCadastroAlunos({
+export default function PaginaCadastroAlunos(props: {
+  params: Promise<{ nucleoId: string }>;
+}) {
+  if (!FORMULARIOS_CONFERENCIA_ALUNOS.cadastroAlunosProfessor) {
+    return <FormularioEncerradoScreen />;
+  }
+  return <PaginaCadastroAlunosConteudo {...props} />;
+}
+
+function PaginaCadastroAlunosConteudo({
   params,
 }: {
   params: Promise<{ nucleoId: string }>;

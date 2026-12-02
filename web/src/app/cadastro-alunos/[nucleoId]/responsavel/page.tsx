@@ -1,6 +1,8 @@
 "use client";
 
 import { use, useEffect, useState, useMemo } from "react";
+import { FormularioEncerradoScreen } from "@/components/shared/FormularioEncerradoScreen";
+import { FORMULARIOS_CONFERENCIA_ALUNOS } from "@/lib/config/formularios";
 import {
   User,
   Heart,
@@ -97,7 +99,16 @@ function formatarTelefone(valor: string): string {
   return `(${nums.slice(0, 2)}) ${nums.slice(2, 7)}-${nums.slice(7, 11)}`;
 }
 
-export default function PaginaCadastroResponsavel({
+export default function PaginaCadastroResponsavel(props: {
+  params: Promise<{ nucleoId: string }>;
+}) {
+  if (!FORMULARIOS_CONFERENCIA_ALUNOS.cadastroAlunosResponsavel) {
+    return <FormularioEncerradoScreen />;
+  }
+  return <PaginaCadastroResponsavelConteudo {...props} />;
+}
+
+function PaginaCadastroResponsavelConteudo({
   params,
 }: {
   params: Promise<{ nucleoId: string }>;

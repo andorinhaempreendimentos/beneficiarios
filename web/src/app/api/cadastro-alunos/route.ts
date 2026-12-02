@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import {
+  FORMULARIOS_CONFERENCIA_ALUNOS,
+} from "@/lib/config/formularios";
+import { respostaFormularioEncerrado } from "@/lib/api/formularioEncerrado";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -14,6 +18,9 @@ function getSupabaseClient() {
 
 // POST: Salva a lista de alunos cadastrados pelo professor na tabela de respostas (isolamento total)
 export async function POST(req: Request) {
+  if (!FORMULARIOS_CONFERENCIA_ALUNOS.cadastroAlunosProfessor) {
+    return respostaFormularioEncerrado();
+  }
   try {
     const body = await req.json();
     const {

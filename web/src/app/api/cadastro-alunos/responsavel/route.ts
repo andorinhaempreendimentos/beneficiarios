@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import {
+  FORMULARIOS_CONFERENCIA_ALUNOS,
+} from "@/lib/config/formularios";
+import { respostaFormularioEncerrado } from "@/lib/api/formularioEncerrado";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -14,6 +18,9 @@ function getSupabaseClient() {
 
 // POST: Recebe a inscrição enviada pelo responsável com dados do responsável primeiro e alunos simplificados
 export async function POST(req: Request) {
+  if (!FORMULARIOS_CONFERENCIA_ALUNOS.cadastroAlunosResponsavel) {
+    return respostaFormularioEncerrado();
+  }
   try {
     const body = await req.json();
     const {
