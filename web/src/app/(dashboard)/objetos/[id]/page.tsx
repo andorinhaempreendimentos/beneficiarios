@@ -1,24 +1,61 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Badge, Card, CardBody, CardHeader, LinkButton, PageHeader } from "@/components/ui";
-import { objetosApi } from "@/lib/api/services";
+import { objetosApi, organizacoesApi } from "@/lib/api/services";
 import { statusObjetoLabel, statusObjetoTone } from "@/lib/status";
 import { formatarData } from "@/lib/utils";
 import type { StatusObjeto } from "@/lib/types";
 
+const MODALIDADE_LABELS: Record<string, string> = {
+  termo_colaboracao: "Termo de Colaboração (Iniciativa Pública)",
+  termo_fomento: "Termo de Fomento (Iniciativa da OSC)",
+  acordo_cooperacao: "Acordo de Cooperação (Sem repasse financeiro)",
+};
+
 export default async function DetalhesObjetoPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const o = await objetosApi.get(id).catch(() => null);
+  const [o, orgsRes] = await Promise.all([
+    objetosApi.get(id).catch(() => null),
+    organizacoesApi.list({ limit: 100 }).catch(() => ({ data: [] })),
+  ]);
   if (!o) notFound();
 
   const tone = statusObjetoTone[o.status as StatusObjeto] ?? "zinc";
   const label = statusObjetoLabel[o.status as StatusObjeto] ?? o.status;
+  const modalidadeLabel = o.modalidadeParceria
+    ? (MODALIDADE_LABELS[o.modalidadeParceria] ?? o.modalidadeParceria)
+    : undefined;
+
+  const orgsMap = new Map<string, { id: string; nome: string; cnpj?: string }>();
+  if (o.organizacao) {
+    orgsMap.set(o.organizacao.id, {
+      id: o.organizacao.id,
+      nome: o.organizacao.nome,
+      cnpj: o.organizacao.cnpj,
+    });
+  }
+  for (const org of orgsRes.data) {
+    if (org.objetoId === o.id && !orgsMap.has(org.id)) {
+      orgsMap.set(org.id, { id: org.id, nome: org.nome, cnpj: org.cnpj });
+    }
+  }
+  const organizacoesVinculadas = Array.from(orgsMap.values());
+
+  const temDadosBancarios = Boolean(
+    o.contaBancariaBanco || o.contaBancariaAgencia || o.contaBancariaConta
+  );
 
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         title={o.nome}
         description={`Cadastrado em ${formatarData(o.criadoEm)}`}
-        actions={<LinkButton href={`/objetos/${o.id}/editar`} variant="outline">Editar</LinkButton>}
+        actions={
+          <div className="flex items-center gap-2">
+            <LinkButton href="/objetos" variant="outline">Voltar</LinkButton>
+            <LinkButton href={`/objetos/${o.id}/editar`} variant="outline">Editar</LinkButton>
+          </div>
+        }
       />
 
       <Card>
@@ -34,6 +71,12 @@ export default async function DetalhesObjetoPage({ params }: { params: Promise<{
             <p className="text-zinc-500">Tipo de duração</p>
             <p className="text-zinc-800">{o.tipoDuracao === "pontual" ? "Evento Pontual" : "Evento de Período"}</p>
           </div>
+          {modalidadeLabel && (
+            <div>
+              <p className="text-zinc-500">Modalidade da Parceria</p>
+              <p className="text-zinc-800">{modalidadeLabel}</p>
+            </div>
+          )}
           {o.tipoDuracao === "pontual" && o.dataEvento && (
             <div>
               <p className="text-zinc-500">Data do evento</p>
@@ -54,7 +97,7 @@ export default async function DetalhesObjetoPage({ params }: { params: Promise<{
           )}
           {o.termoDeFomento && (
             <div>
-              <p className="text-zinc-500">Termo de Fomento</p>
+              <p className="text-zinc-500">Termo de Fomento / Instrumento</p>
               <p className="text-zinc-800">{o.termoDeFomento}</p>
             </div>
           )}
@@ -76,8 +119,87 @@ export default async function DetalhesObjetoPage({ params }: { params: Promise<{
               <p className="text-zinc-800">{o.nomePrograma}</p>
             </div>
           )}
+          {o.numeroProcessoAdm && (
+            <div>
+              <p className="text-zinc-500">Nº do Processo Administrativo</p>
+              <p className="text-zinc-800">{o.numeroProcessoAdm}</p>
+            </div>
+          )}
+          {o.editalNumero && (
+            <div>
+              <p className="text-zinc-500">Nº do Edital</p>
+              <p className="text-zinc-800">{o.editalNumero}</p>
+            </div>
+          )}
         </CardBody>
       </Card>
+
+      {(organizacoesVinculadas.length > 0 || o.concedente || temDadosBancarios) && (
+        <Card>
+          <CardHeader>
+            <h3 className="text-sm font-medium text-zinc-700">Parceria, Entidades e Dados Bancários</h3>
+          </CardHeader>
+          <CardBody className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+            {organizacoesVinculadas.length > 0 && (
+              <div>
+                <p className="text-zinc-500">Organização Executora</p>
+                <div className="flex flex-col gap-1 mt-0.5">
+                  {organizacoesVinculadas.map((org) => (
+                    <Link
+                      key={org.id}
+                      href={`/organizacoes/${org.id}`}
+                      className="font-medium text-sky-600 hover:underline"
+                    >
+                      {org.nome}
+                      {org.cnpj ? ` (${org.cnpj})` : ""}
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
+            {o.concedente && (
+              <div>
+                <p className="text-zinc-500">Órgão Concedente</p>
+                <p className="font-medium text-zinc-800 mt-0.5">{o.concedente.nome}</p>
+                {(o.concedente.esfera || o.concedente.cidade || o.concedente.estado) && (
+                  <p className="text-xs text-zinc-500">
+                    {[
+                      o.concedente.esfera ? o.concedente.esfera.toUpperCase() : null,
+                      o.concedente.cidade && o.concedente.estado
+                        ? `${o.concedente.cidade}/${o.concedente.estado}`
+                        : o.concedente.cidade || o.concedente.estado || null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                )}
+                {o.concedente.responsavelNome && (
+                  <p className="text-xs text-zinc-500">
+                    Resp.: {o.concedente.responsavelNome}
+                    {o.concedente.responsavelCargo ? ` (${o.concedente.responsavelCargo})` : ""}
+                  </p>
+                )}
+              </div>
+            )}
+            {temDadosBancarios && (
+              <div>
+                <p className="text-zinc-500">Conta Bancária Exclusiva</p>
+                <p className="text-zinc-800 mt-0.5">
+                  {o.contaBancariaBanco || "Banco não informado"}
+                </p>
+                <p className="text-xs text-zinc-500">
+                  {[
+                    o.contaBancariaAgencia ? `Ag.: ${o.contaBancariaAgencia}` : null,
+                    o.contaBancariaConta ? `Conta: ${o.contaBancariaConta}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              </div>
+            )}
+          </CardBody>
+        </Card>
+      )}
 
       {o.descricao && (
         <Card>

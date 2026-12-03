@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { ChevronDown, Check } from "lucide-react";
 import { Badge } from "@/components/ui";
 import { objetosApi } from "@/lib/api/services";
@@ -28,25 +29,57 @@ export function StatusObjetoBadge({
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [statusState, setStatusState] = useState<StatusObjeto>(
     (statusAtual as StatusObjeto) || "ativo"
   );
 
-  const containerRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (statusAtual) setStatusState(statusAtual as StatusObjeto);
   }, [statusAtual]);
 
   useEffect(() => {
+    if (!open) return;
+
+    function updatePosition() {
+      const rect = buttonRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const menuWidth = 144;
+      const estimatedHeight = 140;
+      const openAbove = window.innerHeight - rect.bottom < estimatedHeight && rect.top > estimatedHeight;
+      setMenuPos({
+        top: openAbove ? Math.max(8, rect.top - estimatedHeight - 6) : rect.bottom + 6,
+        left: Math.min(window.innerWidth - menuWidth - 8, Math.max(8, rect.right - menuWidth)),
+      });
+    }
+
     function handleClickOutside(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        buttonRef.current && !buttonRef.current.contains(target) &&
+        (!menuRef.current || !menuRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     }
+
+    function handleViewportChange() {
+      setOpen(false);
+    }
+
+    updatePosition();
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+    window.addEventListener("scroll", handleViewportChange, true);
+    window.addEventListener("resize", handleViewportChange);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      window.removeEventListener("scroll", handleViewportChange, true);
+      window.removeEventListener("resize", handleViewportChange);
+    };
+  }, [open]);
 
   async function handleSelect(novoStatus: StatusObjeto) {
     setOpen(false);
@@ -72,8 +105,9 @@ export function StatusObjetoBadge({
   const label = statusObjetoLabel[statusState] ?? statusState;
 
   return (
-    <div className="relative inline-block text-left" ref={containerRef}>
+    <div className="relative inline-block text-left">
       <button
+        ref={buttonRef}
         type="button"
         disabled={loading}
         onClick={() => setOpen((prev) => !prev)}
@@ -88,8 +122,12 @@ export function StatusObjetoBadge({
         </Badge>
       </button>
 
-      {open && (
-        <div className="absolute right-0 z-50 mt-1.5 w-36 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg ring-1 ring-black/5 animate-in fade-in-50 zoom-in-95">
+      {open && menuPos && typeof document !== "undefined" && createPortal(
+        <div
+          ref={menuRef}
+          style={{ position: "fixed", top: menuPos.top, left: menuPos.left, zIndex: 9999 }}
+          className="w-36 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg ring-1 ring-black/5"
+        >
           <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 px-2 py-1">
             Status do Objeto
           </div>
@@ -122,7 +160,8 @@ export function StatusObjetoBadge({
               </button>
             );
           })}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

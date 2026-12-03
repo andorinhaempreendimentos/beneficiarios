@@ -10,8 +10,9 @@ async function getSupabase() {
   if (typeof window === 'undefined') {
     try {
       const cookieStore = await require('next/headers').cookies();
-      const url = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://qrzszjogxrrjqjkoowoi.supabase.co';
-      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_AoXvaZk10chLPIIwIWIskA_s4z1xCUY';
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      if (!url || !key) throw new Error('Variáveis NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY ausentes.');
       return createServerClient<Database>(url, key, {
         cookies: {
           getAll() {
@@ -997,18 +998,137 @@ function mapBeneficiarioPresenca(r: any): BeneficiarioPresencaApi {
 
 // ── Objetos ──────────────────────────────────────────────────────────────
 
+export interface ObjetoVinculosResumo {
+  organizacoes: { id: string; nome: string }[];
+  nucleosCount: number;
+  atividadesCount: number;
+  turmasCount: number;
+  beneficiariosCount: number;
+  hasVinculos: boolean;
+}
+
 export const objetosApi = {
   async list(p?: QP): Promise<Paginated<ObjetoApi>> {
     const sb = await getSupabase();
     const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
     let q = sb.from('objetos').select('*, concedentes(*), organizacoes:objetos_organizacao_id_fkey(*), objeto_cargos_previstos(*), objeto_metas(*)', { count: 'exact' }).is('deleted_at', null);
-    if (p?.busca) q = q.ilike('nome', `%${p.busca}%`);
+    if (p?.busca) {
+      const term = String(p.busca).trim().replace(/[(),%]/g, '');
+      if (term) {
+        q = q.or(`nome.ilike.%${term}%,termo_de_fomento.ilike.%${term}%`);
+      }
+    }
     if (p?.status) q = q.eq('status', String(p.status));
     if (p?.concedenteId) q = q.eq('concedente_id', String(p.concedenteId));
     if (p?.tipoDuracao) q = q.eq('tipo_duracao', String(p.tipoDuracao) as Database['public']['Enums']['tipo_duracao_atividade']);
     const { data, count, error } = await q.order('created_at', { ascending: false }).range(from, to);
     if (error) throw error;
     return { data: (data ?? []).map(mapObjeto), total: count ?? 0, page, limit };
+  },
+  async getVinculosResumo(
+    objetosList: Array<{ id: string; organizacaoId?: string }>
+  ): Promise<Record<string, ObjetoVinculosResumo>> {
+    const resumo: Record<string, ObjetoVinculosResumo> = {};
+    if (!objetosList.length) return resumo;
+
+    const sb = await getSupabase();
+    const { data: orgsRaw, error: errOrgs } = await sb
+      .from('organizacoes')
+      .select('id, nome, objeto_id')
+      .is('deleted_at', null);
+    if (errOrgs) throw errOrgs;
+
+    const orgsPorObjeto = new Map<string, { id: string; nome: string }[]>();
+    const orgIdsParaBuscar = new Set<string>();
+
+    for (const obj of objetosList) {
+      const vinculadas = (orgsRaw ?? [])
+        .filter((org: any) => org.objeto_id === obj.id || org.id === obj.organizacaoId)
+        .map((org: any) => ({ id: org.id, nome: org.nome }));
+      orgsPorObjeto.set(obj.id, vinculadas);
+      for (const org of vinculadas) orgIdsParaBuscar.add(org.id);
+    }
+
+    const nucleosRaw = orgIdsParaBuscar.size > 0
+      ? await (async () => {
+          const { data, error } = await sb
+            .from('nucleos')
+            .select('id, organizacao_id')
+            .in('organizacao_id', Array.from(orgIdsParaBuscar))
+            .is('deleted_at', null);
+          if (error) throw error;
+          return data ?? [];
+        })()
+      : [];
+
+    const nucleoIdsTodos = nucleosRaw.map((n: any) => n.id);
+    const gruposRaw = nucleoIdsTodos.length > 0
+      ? await (async () => {
+          const { data, error } = await sb
+            .from('grupos')
+            .select('id, nucleo_id, atividade_id')
+            .in('nucleo_id', nucleoIdsTodos)
+            .is('deleted_at', null);
+          if (error) throw error;
+          return data ?? [];
+        })()
+      : [];
+
+    const turmaIdsTodos = gruposRaw.map((g: any) => g.id);
+
+    const [benPorNucleo, vinculosTurma] = await Promise.all([
+      nucleoIdsTodos.length > 0
+        ? fetchAllInBatches<{ id: string; nucleo_id: string | null }>((from, to) =>
+            sb
+              .from('beneficiarios')
+              .select('id, nucleo_id')
+              .in('nucleo_id', nucleoIdsTodos)
+              .is('deleted_at', null)
+              .range(from, to)
+          )
+        : Promise.resolve([]),
+      turmaIdsTodos.length > 0
+        ? fetchAllInBatches<{ beneficiario_id: string; grupo_id: string }>((from, to) =>
+            sb
+              .from('beneficiario_grupos')
+              .select('beneficiario_id, grupo_id, beneficiarios!inner(id)')
+              .in('grupo_id', turmaIdsTodos)
+              .is('deleted_at', null)
+              .is('beneficiarios.deleted_at', null)
+              .or('status.eq.ativo,status.is.null')
+              .range(from, to)
+          )
+        : Promise.resolve([]),
+    ]);
+
+    for (const obj of objetosList) {
+      const orgsDoObj = orgsPorObjeto.get(obj.id) ?? [];
+      const orgIds = new Set(orgsDoObj.map((o) => o.id));
+      const nucleosDoObj = nucleosRaw.filter((n: any) => n.organizacao_id && orgIds.has(n.organizacao_id));
+      const nucleoIds = new Set(nucleosDoObj.map((n: any) => n.id));
+      const turmasDoObj = gruposRaw.filter((g: any) => g.nucleo_id && nucleoIds.has(g.nucleo_id));
+      const turmaIds = new Set(turmasDoObj.map((g: any) => g.id));
+      const atividadesIds = new Set(turmasDoObj.map((g: any) => g.atividade_id).filter(Boolean));
+
+      const beneficiarioIds = new Set<string>();
+      for (const b of benPorNucleo) {
+        if (b.nucleo_id && nucleoIds.has(b.nucleo_id)) beneficiarioIds.add(b.id);
+      }
+      for (const v of vinculosTurma) {
+        if (turmaIds.has(v.grupo_id)) beneficiarioIds.add(v.beneficiario_id);
+      }
+
+      resumo[obj.id] = {
+        organizacoes: orgsDoObj,
+        nucleosCount: nucleosDoObj.length,
+        atividadesCount: atividadesIds.size,
+        turmasCount: turmasDoObj.length,
+        beneficiariosCount: beneficiarioIds.size,
+        hasVinculos: Boolean(obj.organizacaoId) || orgsDoObj.length > 0 || nucleosDoObj.length > 0,
+      };
+    }
+
+    return resumo;
   },
   async get(id: string): Promise<ObjetoApi> {
     const sb = await getSupabase();
@@ -1033,8 +1153,11 @@ export const objetosApi = {
   },
   async update(id: string, body: Record<string, unknown>): Promise<ObjetoApi> {
     const sb = createClient();
-    const { data, error } = await sb.from('objetos').update(toObjetoRow(body)).eq('id', id).select('*, concedentes(*), organizacoes:objetos_organizacao_id_fkey(*), objeto_cargos_previstos(*), objeto_metas(*)').single();
-    if (error) throw error;
+    const patchRow = toObjetoUpdateRow(body);
+    if (Object.keys(patchRow).length > 0) {
+      const { error } = await sb.from('objetos').update(patchRow).eq('id', id);
+      if (error) throw error;
+    }
     if (Array.isArray(body.cargosPrevistos)) {
       await objetosApi.syncCargos(id, body.cargosPrevistos as Partial<ObjetoCargoPrevistoApi>[]);
     }
@@ -1096,6 +1219,43 @@ export const objetosApi = {
   },
 };
 
+type ObjetoUpdateRow = Database['public']['Tables']['objetos']['Update'];
+
+function toObjetoUpdateRow(b: Record<string, unknown>): ObjetoUpdateRow {
+  const row: ObjetoUpdateRow = {};
+  if (b.nome !== undefined) row.nome = String(b.nome ?? '');
+  if (b.descricao !== undefined) row.descricao = (b.descricao as string | null) ?? null;
+  if (b.termoDeFomento !== undefined) row.termo_de_fomento = (b.termoDeFomento as string | null) ?? null;
+  if (b.codigoObjeto !== undefined) row.codigo_objeto = (b.codigoObjeto as string | null) ?? null;
+  if (b.codigoPrograma !== undefined) row.codigo_programa = (b.codigoPrograma as string | null) ?? null;
+  if (b.nomePrograma !== undefined) row.nome_programa = (b.nomePrograma as string | null) ?? null;
+  if (b.tipoDuracao !== undefined) row.tipo_duracao = b.tipoDuracao as Database['public']['Enums']['tipo_duracao_atividade'];
+  if (b.dataEvento !== undefined) row.data_evento = (b.dataEvento as string | null) ?? null;
+  if (b.dataInicio !== undefined) row.data_inicio = (b.dataInicio as string | null) ?? null;
+  if (b.dataTermino !== undefined) row.data_termino = (b.dataTermino as string | null) ?? null;
+  if (b.status !== undefined) row.status = String(b.status);
+  if (b.concedenteId !== undefined) row.concedente_id = (b.concedenteId as string | null) || null;
+  if (b.organizacaoId !== undefined) row.organizacao_id = (b.organizacaoId as string | null) || null;
+  if (b.modalidadeParceria !== undefined) row.modalidade_parceria = (b.modalidadeParceria as string | null) || 'termo_colaboracao';
+  if (b.numeroProcessoAdm !== undefined) row.numero_processo_adm = (b.numeroProcessoAdm as string | null) || null;
+  if (b.editalNumero !== undefined) row.edital_numero = (b.editalNumero as string | null) || null;
+  if (b.contaBancariaBanco !== undefined) row.conta_bancaria_banco = (b.contaBancariaBanco as string | null) || null;
+  if (b.contaBancariaAgencia !== undefined) row.conta_bancaria_agencia = (b.contaBancariaAgencia as string | null) || null;
+  if (b.contaBancariaConta !== undefined) row.conta_bancaria_conta = (b.contaBancariaConta as string | null) || null;
+  if (b.metaBeneficiarios !== undefined) row.meta_beneficiarios = Number(b.metaBeneficiarios);
+  if (b.metaNucleos !== undefined) row.meta_nucleos = Number(b.metaNucleos);
+  if (b.metaAulasAno !== undefined) row.meta_aulas_ano = Number(b.metaAulasAno);
+  if (b.metaFrequenciaMinima !== undefined) row.meta_frequencia_minima = Number(b.metaFrequenciaMinima);
+  if (b.metaVulnerabilidadeMinima !== undefined) row.meta_vulnerabilidade_minima = Number(b.metaVulnerabilidadeMinima);
+  if (b.metaEventosAno !== undefined) row.meta_eventos_ano = Number(b.metaEventosAno);
+  if (b.metaReunioesAno !== undefined) row.meta_reunioes_ano = Number(b.metaReunioesAno);
+  if (b.termoGrupo !== undefined) row.termo_grupo = (b.termoGrupo as string | null) ?? 'Grupo';
+  if (b.termoSessao !== undefined) row.termo_sessao = (b.termoSessao as string | null) ?? 'Sessão';
+  if (b.termoResponsavel !== undefined) row.termo_responsavel = (b.termoResponsavel as string | null) ?? 'Professor';
+  if (b.termoParticipante !== undefined) row.termo_participante = (b.termoParticipante as string | null) ?? 'Beneficiário';
+  return row;
+}
+
 function toObjetoRow(b: Record<string, unknown>): Database['public']['Tables']['objetos']['Insert'] {
   const metasArr = Array.isArray(b.metas) ? (b.metas as Partial<ObjetoMetaApi>[]) : [];
   const findMetaVal = (entidadeId: string, fallback: number) => {
@@ -1104,36 +1264,22 @@ function toObjetoRow(b: Record<string, unknown>): Database['public']['Tables']['
   };
 
   return {
+    tipo_duracao: 'periodo',
+    status: 'ativo',
+    modalidade_parceria: 'termo_colaboracao',
+    meta_beneficiarios: findMetaVal('participantes', 0),
+    meta_nucleos: findMetaVal('locais', 0),
+    meta_aulas_ano: findMetaVal('sessoes', 0),
+    meta_frequencia_minima: findMetaVal('frequencia', 75),
+    meta_vulnerabilidade_minima: findMetaVal('vulnerabilidade', 70),
+    meta_eventos_ano: findMetaVal('eventos', 0),
+    meta_reunioes_ano: findMetaVal('reunioes', 0),
+    termo_grupo: 'Grupo',
+    termo_sessao: 'Sessão',
+    termo_responsavel: 'Professor',
+    termo_participante: 'Beneficiário',
+    ...toObjetoUpdateRow(b),
     nome: String(b.nome ?? ''),
-    descricao: (b.descricao as string | null | undefined) ?? null,
-    termo_de_fomento: (b.termoDeFomento as string | null | undefined) ?? null,
-    codigo_objeto: (b.codigoObjeto as string | null | undefined) ?? null,
-    codigo_programa: (b.codigoPrograma as string | null | undefined) ?? null,
-    nome_programa: (b.nomePrograma as string | null | undefined) ?? null,
-    tipo_duracao: (b.tipoDuracao as Database['public']['Enums']['tipo_duracao_atividade']) ?? 'periodo',
-    data_evento: (b.dataEvento as string | null | undefined) ?? null,
-    data_inicio: (b.dataInicio as string | null | undefined) ?? null,
-    data_termino: (b.dataTermino as string | null | undefined) ?? null,
-    status: (b.status as string) ?? 'ativo',
-    concedente_id: (b.concedenteId as string | null | undefined) || null,
-    organizacao_id: (b.organizacaoId as string | null | undefined) || null,
-    modalidade_parceria: (b.modalidadeParceria as string | null | undefined) || 'termo_colaboracao',
-    numero_processo_adm: (b.numeroProcessoAdm as string | null | undefined) || null,
-    edital_numero: (b.editalNumero as string | null | undefined) || null,
-    conta_bancaria_banco: (b.contaBancariaBanco as string | null | undefined) || null,
-    conta_bancaria_agencia: (b.contaBancariaAgencia as string | null | undefined) || null,
-    conta_bancaria_conta: (b.contaBancariaConta as string | null | undefined) || null,
-    meta_beneficiarios: b.metaBeneficiarios !== undefined ? Number(b.metaBeneficiarios) : findMetaVal('participantes', 0),
-    meta_nucleos: b.metaNucleos !== undefined ? Number(b.metaNucleos) : findMetaVal('locais', 0),
-    meta_aulas_ano: b.metaAulasAno !== undefined ? Number(b.metaAulasAno) : findMetaVal('sessoes', 0),
-    meta_frequencia_minima: b.metaFrequenciaMinima !== undefined ? Number(b.metaFrequenciaMinima) : findMetaVal('frequencia', 75),
-    meta_vulnerabilidade_minima: b.metaVulnerabilidadeMinima !== undefined ? Number(b.metaVulnerabilidadeMinima) : findMetaVal('vulnerabilidade', 70),
-    meta_eventos_ano: b.metaEventosAno !== undefined ? Number(b.metaEventosAno) : findMetaVal('eventos', 0),
-    meta_reunioes_ano: b.metaReunioesAno !== undefined ? Number(b.metaReunioesAno) : findMetaVal('reunioes', 0),
-    termo_grupo: (b.termoGrupo as string | null | undefined) ?? 'Grupo',
-    termo_sessao: (b.termoSessao as string | null | undefined) ?? 'Sessão',
-    termo_responsavel: (b.termoResponsavel as string | null | undefined) ?? 'Professor',
-    termo_participante: (b.termoParticipante as string | null | undefined) ?? 'Beneficiário',
   };
 }
 
@@ -1904,17 +2050,47 @@ export const gruposApi = {
           console.warn('[fallback desvinculacao error]', eDesv);
         }
 
-        const rows = beneficiarioIds.map((bId) => ({
-          grupo_id: turmaId,
-          beneficiario_id: bId,
-          status: 'ativo',
-          data_matricula: getDataHojeBrasil(),
-          data_evasao: null,
-          deleted_at: null,
-        }));
-        await (sb.from('beneficiario_grupos') as any).upsert(rows, {
-          onConflict: 'beneficiario_id,grupo_id',
-        });
+        // Preservar data_matricula de vínculos já ativos e evitar sobrescrita desnecessária
+        const { data: existentes } = await sb
+          .from('beneficiario_grupos')
+          .select('beneficiario_id, status, data_matricula, deleted_at, data_evasao')
+          .eq('grupo_id', turmaId)
+          .in('beneficiario_id', beneficiarioIds);
+
+        const existMap = new Map(
+          (existentes ?? []).map((r) => [r.beneficiario_id, r])
+        );
+        const hoje = getDataHojeBrasil();
+
+        const rows = beneficiarioIds
+          .filter((bId) => {
+            const ex = existMap.get(bId);
+            return (
+              !ex ||
+              ex.status !== 'ativo' ||
+              ex.deleted_at !== null ||
+              ex.data_evasao !== null ||
+              !ex.data_matricula
+            );
+          })
+          .map((bId) => {
+            const ex = existMap.get(bId);
+            const jaAtivo = ex && ex.status === 'ativo' && ex.deleted_at === null;
+            return {
+              grupo_id: turmaId,
+              beneficiario_id: bId,
+              status: 'ativo' as const,
+              data_matricula: jaAtivo ? (ex.data_matricula || hoje) : hoje,
+              data_evasao: null,
+              deleted_at: null,
+            };
+          });
+
+        if (rows.length > 0) {
+          await sb.from('beneficiario_grupos').upsert(rows, {
+            onConflict: 'beneficiario_id,grupo_id',
+          });
+        }
       }
       return { sucesso: true, totalConfirmados: beneficiarioIds.length, totalTransferidos: 0 };
     }

@@ -28,17 +28,32 @@ export function FilterBar({ children, onFilter, onClear, gridClassName }: Filter
           <span>Filtros de Busca</span>
         </button>
 
-        {visible && onClear && (
+        {visible && (onFilter || onClear) && (
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={onClear} type="button">
-              Limpar Filtros
-            </Button>
+            {onFilter && (
+              <Button size="sm" onClick={onFilter} type="button">
+                Filtrar
+              </Button>
+            )}
+            {onClear && (
+              <Button variant="outline" size="sm" onClick={onClear} type="button">
+                Limpar Filtros
+              </Button>
+            )}
           </div>
         )}
       </div>
 
       {visible && (
-        <div className="mt-4 border-t border-zinc-100 pt-4">
+        <div
+          className="mt-4 border-t border-zinc-100 pt-4"
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && onFilter && (e.target as HTMLElement)?.tagName === "INPUT") {
+              e.preventDefault();
+              onFilter();
+            }
+          }}
+        >
           <div className={gridClassName || "grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6"}>
             {children}
           </div>
