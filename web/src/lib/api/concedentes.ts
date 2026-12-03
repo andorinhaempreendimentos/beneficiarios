@@ -7,8 +7,9 @@ async function getSupabase() {
   if (typeof window === 'undefined') {
     try {
       const cookieStore = await require('next/headers').cookies();
-      const url = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://qrzszjogxrrjqjkoowoi.supabase.co';
-      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_AoXvaZk10chLPIIwIWIskA_s4z1xCUY';
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      if (!url || !key) throw new Error('Variáveis NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY ausentes.');
       return createServerClient<Database>(url, key, {
         cookies: { getAll() { return cookieStore.getAll(); }, setAll() {} },
       });
@@ -50,6 +51,12 @@ export interface ConcedenteApi {
   criadoEm: string;
 }
 
+export interface ObjetoVinculadoResumo {
+  id: string;
+  nome: string;
+  status: string;
+}
+
 function mapConcedente(r: any): ConcedenteApi {
   return {
     id: r.id,
@@ -66,17 +73,27 @@ function mapConcedente(r: any): ConcedenteApi {
   };
 }
 
+type ConcedenteUpdateRow = Database['public']['Tables']['concedentes']['Update'];
+
+function toConcedenteUpdateRow(b: Partial<ConcedenteApi>): ConcedenteUpdateRow {
+  const row: ConcedenteUpdateRow = {};
+  if ('nome' in b && b.nome !== undefined) row.nome = String(b.nome);
+  if ('cnpj' in b) row.cnpj = b.cnpj || null;
+  if ('esfera' in b && b.esfera !== undefined) row.esfera = String(b.esfera);
+  if ('cidade' in b) row.cidade = b.cidade || null;
+  if ('estado' in b) row.estado = b.estado || null;
+  if ('responsavelNome' in b) row.responsavel_nome = b.responsavelNome || null;
+  if ('responsavelCargo' in b) row.responsavel_cargo = b.responsavelCargo || null;
+  if ('telefone' in b) row.telefone = b.telefone || null;
+  if ('email' in b) row.email = b.email || null;
+  return row;
+}
+
 function toConcedenteRow(b: Partial<ConcedenteApi>): Database['public']['Tables']['concedentes']['Insert'] {
   return {
+    esfera: 'municipal',
+    ...toConcedenteUpdateRow(b),
     nome: String(b.nome ?? ''),
-    cnpj: b.cnpj ?? null,
-    esfera: (b.esfera as string) ?? 'municipal',
-    cidade: b.cidade ?? null,
-    estado: b.estado ?? null,
-    responsavel_nome: b.responsavelNome ?? null,
-    responsavel_cargo: b.responsavelCargo ?? null,
-    telefone: b.telefone ?? null,
-    email: b.email ?? null,
   };
 }
 
@@ -87,9 +104,9 @@ export const concedentesApi = {
     let q = sb.from('concedentes').select('*', { count: 'exact' }).is('deleted_at', null);
 
     if (p?.busca) {
-      const b = String(p.busca).trim();
-      if (b) {
-        q = q.or(`nome.ilike.%${b}%,responsavel_nome.ilike.%${b}%,cidade.ilike.%${b}%,cnpj.ilike.%${b}%`);
+      const term = String(p.busca).trim().replace(/[(),%]/g, '');
+      if (term) {
+        q = q.or(`nome.ilike.%${term}%,responsavel_nome.ilike.%${term}%,cidade.ilike.%${term}%,cnpj.ilike.%${term}%`);
       }
     }
     if (p?.esfera) q = q.eq('esfera', String(p.esfera));
@@ -103,6 +120,35 @@ export const concedentesApi = {
       page,
       limit,
     };
+  },
+
+  async getObjetosVinculadosResumo(
+    concedenteIds: string[]
+  ): Promise<Record<string, ObjetoVinculadoResumo[]>> {
+    const mapa: Record<string, ObjetoVinculadoResumo[]> = {};
+    if (!concedenteIds.length) return mapa;
+
+    const sb = await getSupabase();
+    const { data, error } = await sb
+      .from('objetos')
+      .select('id, nome, status, concedente_id')
+      .in('concedente_id', concedenteIds)
+      .is('deleted_at', null)
+      .order('nome', { ascending: true });
+
+    if (error) throw error;
+
+    for (const obj of data ?? []) {
+      if (!obj.concedente_id) continue;
+      if (!mapa[obj.concedente_id]) mapa[obj.concedente_id] = [];
+      mapa[obj.concedente_id].push({
+        id: obj.id,
+        nome: obj.nome,
+        status: obj.status,
+      });
+    }
+
+    return mapa;
   },
 
   async get(id: string): Promise<ConcedenteApi> {
@@ -121,13 +167,28 @@ export const concedentesApi = {
 
   async update(id: string, body: Partial<ConcedenteApi>): Promise<ConcedenteApi> {
     const sb = createClient();
-    const { data, error } = await sb.from('concedentes').update(toConcedenteRow(body)).eq('id', id).select('*').single();
+    const patchRow = toConcedenteUpdateRow(body);
+    if (Object.keys(patchRow).length === 0) {
+      return concedentesApi.get(id);
+    }
+    const { data, error } = await sb.from('concedentes').update(patchRow).eq('id', id).select('*').single();
     if (error) throw error;
     return mapConcedente(data);
   },
 
   async remove(id: string): Promise<void> {
     const sb = createClient();
+    const { count, error: countErr } = await sb
+      .from('objetos')
+      .select('id', { count: 'exact', head: true })
+      .eq('concedente_id', id)
+      .is('deleted_at', null);
+
+    if (countErr) throw countErr;
+    if ((count ?? 0) > 0) {
+      throw new Error('Não é possível excluir: existem objetos ativos vinculados a este concedente.');
+    }
+
     const { error } = await sb.from('concedentes').update({ deleted_at: new Date().toISOString() }).eq('id', id);
     if (error) throw error;
   },
