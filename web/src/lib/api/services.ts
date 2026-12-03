@@ -1007,6 +1007,91 @@ export interface ObjetoVinculosResumo {
   hasVinculos: boolean;
 }
 
+export interface OrganizacaoVinculosResumo {
+  objetos: { id: string; nome: string; termoDeFomento?: string; status: string }[];
+  nucleosCount: number;
+  turmasCount: number;
+  beneficiariosCount: number;
+  hasVinculos: boolean;
+}
+
+async function fetchInfraestruturaPorOrgs(sb: any, orgIds: string[]) {
+  if (!orgIds.length) {
+    return {
+      nucleosRaw: [] as Array<{ id: string; organizacao_id: string | null }>,
+      gruposRaw: [] as Array<{ id: string; nucleo_id: string | null; atividade_id: string | null }>,
+      benPorNucleo: [] as Array<{ id: string; nucleo_id: string | null }>,
+      vinculosTurma: [] as Array<{ beneficiario_id: string; grupo_id: string }>,
+    };
+  }
+
+  const { data: nucleosData, error: errNucleos } = await sb
+    .from('nucleos')
+    .select('id, organizacao_id')
+    .in('organizacao_id', orgIds)
+    .is('deleted_at', null);
+  if (errNucleos) throw errNucleos;
+  const nucleosRaw = (nucleosData ?? []) as Array<{ id: string; organizacao_id: string | null }>;
+
+  const nucleoIds = nucleosRaw.map((n) => n.id);
+  const gruposRaw = nucleoIds.length > 0
+    ? await (async () => {
+        const { data, error } = await sb
+          .from('grupos')
+          .select('id, nucleo_id, atividade_id')
+          .in('nucleo_id', nucleoIds)
+          .is('deleted_at', null);
+        if (error) throw error;
+        return (data ?? []) as Array<{ id: string; nucleo_id: string | null; atividade_id: string | null }>;
+      })()
+    : [];
+
+  const turmaIds = gruposRaw.map((g) => g.id);
+
+  const [benPorNucleo, vinculosTurma] = await Promise.all([
+    nucleoIds.length > 0
+      ? fetchAllInBatches<{ id: string; nucleo_id: string | null }>((from, to) =>
+          sb
+            .from('beneficiarios')
+            .select('id, nucleo_id')
+            .in('nucleo_id', nucleoIds)
+            .is('deleted_at', null)
+            .range(from, to)
+        )
+      : Promise.resolve([]),
+    turmaIds.length > 0
+      ? fetchAllInBatches<{ beneficiario_id: string; grupo_id: string }>((from, to) =>
+          sb
+            .from('beneficiario_grupos')
+            .select('beneficiario_id, grupo_id, beneficiarios!inner(id)')
+            .in('grupo_id', turmaIds)
+            .is('deleted_at', null)
+            .is('beneficiarios.deleted_at', null)
+            .or('status.eq.ativo,status.is.null')
+            .range(from, to)
+        )
+      : Promise.resolve([]),
+  ]);
+
+  return { nucleosRaw, gruposRaw, benPorNucleo, vinculosTurma };
+}
+
+function contarBeneficiariosEscopo(
+  nucleoIds: Set<string>,
+  turmaIds: Set<string>,
+  benPorNucleo: Array<{ id: string; nucleo_id: string | null }>,
+  vinculosTurma: Array<{ beneficiario_id: string; grupo_id: string }>
+): number {
+  const beneficiarioIds = new Set<string>();
+  for (const b of benPorNucleo) {
+    if (b.nucleo_id && nucleoIds.has(b.nucleo_id)) beneficiarioIds.add(b.id);
+  }
+  for (const v of vinculosTurma) {
+    if (turmaIds.has(v.grupo_id)) beneficiarioIds.add(v.beneficiario_id);
+  }
+  return beneficiarioIds.size;
+}
+
 export const objetosApi = {
   async list(p?: QP): Promise<Paginated<ObjetoApi>> {
     const sb = await getSupabase();
@@ -1049,81 +1134,24 @@ export const objetosApi = {
       for (const org of vinculadas) orgIdsParaBuscar.add(org.id);
     }
 
-    const nucleosRaw = orgIdsParaBuscar.size > 0
-      ? await (async () => {
-          const { data, error } = await sb
-            .from('nucleos')
-            .select('id, organizacao_id')
-            .in('organizacao_id', Array.from(orgIdsParaBuscar))
-            .is('deleted_at', null);
-          if (error) throw error;
-          return data ?? [];
-        })()
-      : [];
-
-    const nucleoIdsTodos = nucleosRaw.map((n: any) => n.id);
-    const gruposRaw = nucleoIdsTodos.length > 0
-      ? await (async () => {
-          const { data, error } = await sb
-            .from('grupos')
-            .select('id, nucleo_id, atividade_id')
-            .in('nucleo_id', nucleoIdsTodos)
-            .is('deleted_at', null);
-          if (error) throw error;
-          return data ?? [];
-        })()
-      : [];
-
-    const turmaIdsTodos = gruposRaw.map((g: any) => g.id);
-
-    const [benPorNucleo, vinculosTurma] = await Promise.all([
-      nucleoIdsTodos.length > 0
-        ? fetchAllInBatches<{ id: string; nucleo_id: string | null }>((from, to) =>
-            sb
-              .from('beneficiarios')
-              .select('id, nucleo_id')
-              .in('nucleo_id', nucleoIdsTodos)
-              .is('deleted_at', null)
-              .range(from, to)
-          )
-        : Promise.resolve([]),
-      turmaIdsTodos.length > 0
-        ? fetchAllInBatches<{ beneficiario_id: string; grupo_id: string }>((from, to) =>
-            sb
-              .from('beneficiario_grupos')
-              .select('beneficiario_id, grupo_id, beneficiarios!inner(id)')
-              .in('grupo_id', turmaIdsTodos)
-              .is('deleted_at', null)
-              .is('beneficiarios.deleted_at', null)
-              .or('status.eq.ativo,status.is.null')
-              .range(from, to)
-          )
-        : Promise.resolve([]),
-    ]);
+    const { nucleosRaw, gruposRaw, benPorNucleo, vinculosTurma } =
+      await fetchInfraestruturaPorOrgs(sb, Array.from(orgIdsParaBuscar));
 
     for (const obj of objetosList) {
       const orgsDoObj = orgsPorObjeto.get(obj.id) ?? [];
       const orgIds = new Set(orgsDoObj.map((o) => o.id));
-      const nucleosDoObj = nucleosRaw.filter((n: any) => n.organizacao_id && orgIds.has(n.organizacao_id));
-      const nucleoIds = new Set(nucleosDoObj.map((n: any) => n.id));
-      const turmasDoObj = gruposRaw.filter((g: any) => g.nucleo_id && nucleoIds.has(g.nucleo_id));
-      const turmaIds = new Set(turmasDoObj.map((g: any) => g.id));
-      const atividadesIds = new Set(turmasDoObj.map((g: any) => g.atividade_id).filter(Boolean));
-
-      const beneficiarioIds = new Set<string>();
-      for (const b of benPorNucleo) {
-        if (b.nucleo_id && nucleoIds.has(b.nucleo_id)) beneficiarioIds.add(b.id);
-      }
-      for (const v of vinculosTurma) {
-        if (turmaIds.has(v.grupo_id)) beneficiarioIds.add(v.beneficiario_id);
-      }
+      const nucleosDoObj = nucleosRaw.filter((n) => n.organizacao_id && orgIds.has(n.organizacao_id));
+      const nucleoIds = new Set(nucleosDoObj.map((n) => n.id));
+      const turmasDoObj = gruposRaw.filter((g) => g.nucleo_id && nucleoIds.has(g.nucleo_id));
+      const turmaIds = new Set(turmasDoObj.map((g) => g.id));
+      const atividadesIds = new Set(turmasDoObj.map((g) => g.atividade_id).filter(Boolean));
 
       resumo[obj.id] = {
         organizacoes: orgsDoObj,
         nucleosCount: nucleosDoObj.length,
         atividadesCount: atividadesIds.size,
         turmasCount: turmasDoObj.length,
-        beneficiariosCount: beneficiarioIds.size,
+        beneficiariosCount: contarBeneficiariosEscopo(nucleoIds, turmaIds, benPorNucleo, vinculosTurma),
         hasVinculos: Boolean(obj.organizacaoId) || orgsDoObj.length > 0 || nucleosDoObj.length > 0,
       };
     }
@@ -1290,30 +1318,44 @@ export const organizacoesApi = {
     const sb = await getSupabase();
     const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
     let q = sb.from('organizacoes').select('*', { count: 'exact' }).is('deleted_at', null);
-    if (p?.busca) q = q.ilike('nome', `%${p.busca}%`);
+    if (p?.busca) {
+      const term = String(p.busca).trim().replace(/[(),%]/g, '');
+      if (term) {
+        q = q.or(`nome.ilike.%${term}%,nome_responsavel.ilike.%${term}%`);
+      }
+    }
     if (p?.tipo) q = q.eq('tipo', String(p.tipo));
     if (p?.status) q = q.eq('status', String(p.status));
     const { data, count, error } = await q.order('created_at', { ascending: false }).range(from, to);
     if (error) throw error;
 
     const orgIds = (data ?? []).map((o: any) => o.id);
+    const reverseObjetoIds = Array.from(new Set((data ?? []).map((o: any) => o.objeto_id).filter(Boolean)));
     const objetosPorOrg: Record<string, any[]> = {};
+
     if (orgIds.length > 0) {
+      const orClauses = [`organizacao_id.in.(${orgIds.join(',')})`];
+      if (reverseObjetoIds.length > 0) {
+        orClauses.push(`id.in.(${reverseObjetoIds.join(',')})`);
+      }
       const { data: objs } = await sb
         .from('objetos')
         .select('id, nome, termo_de_fomento, status, organizacao_id')
-        .in('organizacao_id', orgIds)
+        .or(orClauses.join(','))
         .is('deleted_at', null);
+
       if (objs) {
-        for (const ob of objs) {
-          if (ob.organizacao_id) {
-            if (!objetosPorOrg[ob.organizacao_id]) objetosPorOrg[ob.organizacao_id] = [];
-            objetosPorOrg[ob.organizacao_id].push({
+        for (const d of data ?? []) {
+          const vinculados = objs
+            .filter((ob: any) => ob.organizacao_id === d.id || (d.objeto_id && ob.id === d.objeto_id))
+            .map((ob: any) => ({
               id: ob.id,
               nome: ob.nome,
               termoDeFomento: ob.termo_de_fomento ?? undefined,
               status: ob.status,
-            });
+            }));
+          if (vinculados.length > 0) {
+            objetosPorOrg[d.id] = vinculados;
           }
         }
       }
@@ -1328,6 +1370,56 @@ export const organizacoesApi = {
     });
 
     return { data: orgs, total: count ?? 0, page, limit };
+  },
+  async getVinculosResumo(
+    orgsList: Array<{ id: string; objetoId?: string }>
+  ): Promise<Record<string, OrganizacaoVinculosResumo>> {
+    const resumo: Record<string, OrganizacaoVinculosResumo> = {};
+    if (!orgsList.length) return resumo;
+
+    const sb = await getSupabase();
+    const orgIds = orgsList.map((o) => o.id);
+    const reverseObjetoIds = Array.from(new Set(orgsList.map((o) => o.objetoId).filter(Boolean))) as string[];
+    const orClauses = [`organizacao_id.in.(${orgIds.join(',')})`];
+    if (reverseObjetoIds.length > 0) {
+      orClauses.push(`id.in.(${reverseObjetoIds.join(',')})`);
+    }
+
+    const [{ data: objsData, error: errObjs }, infra] = await Promise.all([
+      sb
+        .from('objetos')
+        .select('id, nome, termo_de_fomento, status, organizacao_id')
+        .or(orClauses.join(','))
+        .is('deleted_at', null),
+      fetchInfraestruturaPorOrgs(sb, orgIds),
+    ]);
+    if (errObjs) throw errObjs;
+
+    for (const org of orgsList) {
+      const objsDaOrg = (objsData ?? [])
+        .filter((ob: any) => ob.organizacao_id === org.id || (org.objetoId && ob.id === org.objetoId))
+        .map((ob: any) => ({
+          id: ob.id,
+          nome: ob.nome,
+          termoDeFomento: ob.termo_de_fomento ?? undefined,
+          status: ob.status,
+        }));
+
+      const nucleosDaOrg = infra.nucleosRaw.filter((n) => n.organizacao_id === org.id);
+      const nucleoIds = new Set(nucleosDaOrg.map((n) => n.id));
+      const turmasDaOrg = infra.gruposRaw.filter((g) => g.nucleo_id && nucleoIds.has(g.nucleo_id));
+      const turmaIds = new Set(turmasDaOrg.map((g) => g.id));
+
+      resumo[org.id] = {
+        objetos: objsDaOrg,
+        nucleosCount: nucleosDaOrg.length,
+        turmasCount: turmasDaOrg.length,
+        beneficiariosCount: contarBeneficiariosEscopo(nucleoIds, turmaIds, infra.benPorNucleo, infra.vinculosTurma),
+        hasVinculos: Boolean(org.objetoId) || objsDaOrg.length > 0 || nucleosDaOrg.length > 0,
+      };
+    }
+
+    return resumo;
   },
   async get(id: string): Promise<OrganizacaoApi> {
     const sb = await getSupabase();
@@ -1359,31 +1451,66 @@ export const organizacoesApi = {
   },
   async update(id: string, body: Record<string, unknown>): Promise<OrganizacaoApi> {
     const sb = createClient();
-    const { data, error } = await sb.from('organizacoes').update(toOrganizacaoRow(body)).eq('id', id).select('*').single();
+    const patchRow = toOrganizacaoUpdateRow(body);
+    if (Object.keys(patchRow).length === 0) {
+      return organizacoesApi.get(id);
+    }
+    const { error } = await sb.from('organizacoes').update(patchRow).eq('id', id);
     if (error) throw error;
-    return mapOrganizacao(data);
+    return organizacoesApi.get(id);
   },
   async remove(id: string): Promise<void> {
     const sb = createClient();
+    const [{ data: orgRow, error: orgErr }, { count: nucleosCount, error: nucErr }] = await Promise.all([
+      sb.from('organizacoes').select('objeto_id').eq('id', id).maybeSingle(),
+      sb.from('nucleos').select('id', { count: 'exact', head: true }).eq('organizacao_id', id).is('deleted_at', null),
+    ]);
+    if (orgErr) throw orgErr;
+    if (nucErr) throw nucErr;
+    if ((nucleosCount ?? 0) > 0) {
+      throw new Error('Não é possível excluir: existem núcleos ativos vinculados a esta organização.');
+    }
+
+    const orFilter = orgRow?.objeto_id ? `organizacao_id.eq.${id},id.eq.${orgRow.objeto_id}` : `organizacao_id.eq.${id}`;
+    const { count: objetosCount, error: objErr } = await sb
+      .from('objetos')
+      .select('id', { count: 'exact', head: true })
+      .or(orFilter)
+      .is('deleted_at', null);
+    if (objErr) throw objErr;
+    if ((objetosCount ?? 0) > 0) {
+      throw new Error('Não é possível excluir: existem objetos ativos vinculados a esta organização.');
+    }
+
     const { error } = await sb.from('organizacoes').update({ deleted_at: new Date().toISOString() }).eq('id', id);
     if (error) throw error;
   },
 };
 
+type OrganizacaoUpdateRow = Database['public']['Tables']['organizacoes']['Update'];
+
+function toOrganizacaoUpdateRow(b: Record<string, unknown>): OrganizacaoUpdateRow {
+  const row: OrganizacaoUpdateRow = {};
+  if ('nome' in b && b.nome !== undefined) row.nome = String(b.nome ?? '');
+  if ('tipo' in b && b.tipo !== undefined) row.tipo = String(b.tipo);
+  if ('cnpj' in b) row.cnpj = (b.cnpj as string | null) || null;
+  if ('nomeResponsavel' in b) row.nome_responsavel = (b.nomeResponsavel as string | null) || null;
+  if ('telefone' in b) row.telefone = (b.telefone as string | null) || null;
+  if ('email' in b) row.email = (b.email as string | null) || null;
+  if ('cep' in b) row.cep = (b.cep as string | null) || null;
+  if ('endereco' in b) row.endereco = (b.endereco as string | null) || null;
+  if ('cidade' in b) row.cidade = (b.cidade as string | null) || null;
+  if ('estado' in b) row.estado = (b.estado as string | null) || null;
+  if ('objetoId' in b) row.objeto_id = uuidOrNull(b.objetoId) as any;
+  if ('status' in b && b.status !== undefined) row.status = String(b.status);
+  return row;
+}
+
 function toOrganizacaoRow(b: Record<string, unknown>): Database['public']['Tables']['organizacoes']['Insert'] {
   return {
-    nome: b.nome as string,
-    tipo: b.tipo as string | undefined,
-    cnpj: b.cnpj as string | null | undefined,
-    nome_responsavel: b.nomeResponsavel as string | null | undefined,
-    telefone: b.telefone as string | null | undefined,
-    email: b.email as string | null | undefined,
-    cep: b.cep as string | null | undefined,
-    endereco: b.endereco as string | null | undefined,
-    cidade: b.cidade as string | null | undefined,
-    estado: b.estado as string | null | undefined,
-    objeto_id: uuidOrNull(b.objetoId) as any,
-    status: b.status as string | undefined,
+    status: 'ativa',
+    ...toOrganizacaoUpdateRow(b),
+    nome: String(b.nome ?? ''),
   };
 }
 
