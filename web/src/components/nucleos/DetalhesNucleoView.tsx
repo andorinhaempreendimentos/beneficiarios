@@ -12,6 +12,7 @@ import {
   ClipboardCheck, 
   AlertCircle,
   GraduationCap,
+  ArrowLeft,
   ArrowRight,
   Search,
   Plus,
@@ -29,18 +30,33 @@ import {
 import {
   Badge,
   Button,
-  Card,
-  CardBody,
-  CardHeader,
-  Input,
   LinkButton,
 } from "@/components/ui";
 import { calcularIdade, formatarData, formatarNomeGrupo } from "@/lib/utils";
 import { GradeNucleoManager } from "./GradeNucleoManager";
-import { normalizarStatusBeneficiario } from "@/lib/status";
+import {
+  normalizarStatusBeneficiario,
+  statusBeneficiarioLabel,
+  statusBeneficiarioTone,
+  STATUS_BENEFICIARIO_OPCOES,
+} from "@/lib/status";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useDicionario } from "@/components/providers/DictionaryProvider";
-import type { NucleoApi, TurmaApi, BeneficiarioApi, FuncionarioApi } from "@/lib/api/services";
+import type {
+  NucleoApi,
+  NucleoIndicadoresCampo,
+  TurmaApi,
+  BeneficiarioApi,
+  FuncionarioApi,
+} from "@/lib/api/services";
+
+function normalizarTextoBusca(valor?: string | null): string {
+  return (valor || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
 
 interface DetalhesNucleoViewProps {
   nucleo: NucleoApi;
@@ -49,6 +65,8 @@ interface DetalhesNucleoViewProps {
   totalBeneficiarios: number;
   categorias: any[];
   funcionarios?: FuncionarioApi[];
+  indicadoresCampo?: NucleoIndicadoresCampo | null;
+  erroCarregamento?: string | null;
 }
 
 type TabType = "turmas" | "beneficiarios" | "grade" | "estoque" | "supervisoes";
@@ -59,13 +77,17 @@ export function DetalhesNucleoView({
   beneficiarios,
   totalBeneficiarios,
   categorias,
-  funcionarios = []
+  funcionarios = [],
+  indicadoresCampo = null,
+  erroCarregamento = null,
 }: DetalhesNucleoViewProps) {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const { t } = useDicionario();
-  const isCoordenador = Boolean((user as any)?.isCoordenador);
+  const isCoordenador = Boolean(!authLoading && (user as any)?.isCoordenador);
+  const canManage = Boolean(!authLoading && user && !isCoordenador);
 
   const termoLocal = t("local", "Núcleo");
+  const termoLocalPlural = t("local", "Núcleo", true);
   const termoBeneficiario = t("beneficiario", "Beneficiário");
   const termoBeneficiarios = t("beneficiario", "Beneficiários", true);
   const termoTurma = t("turma", "Turma");
@@ -80,26 +102,32 @@ export function DetalhesNucleoView({
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
   const [buscaTurma, setBuscaTurma] = useState("");
   const [buscaBeneficiario, setBuscaBeneficiario] = useState("");
+  const [filtroStatusBeneficiario, setFiltroStatusBeneficiario] = useState("");
 
   // Dados calculados de beneficiários
+  const totalAlunosNucleo = totalBeneficiarios || beneficiarios.length;
   const statusNormalizados = beneficiarios.map((b) => normalizarStatusBeneficiario(b.status));
   const beneficiariosAtivos = statusNormalizados.filter((s) => s === "ativo").length;
   const beneficiariosPendentes = statusNormalizados.filter((s) => s === "pendente").length;
-  const beneficiariosInativos = statusNormalizados.filter((s) => s === "inativo").length;
 
-  // Cálculos de vagas
+  // Cálculos de vagas e turmas
   const totalVagasTotais = turmas.reduce((acc, t) => acc + (t.vagasTotais || 0), 0);
   const totalVagasOcupadas = turmas.reduce((acc, t) => acc + (t.vagasOcupadas || 0), 0);
+  const totalVagasLivres = Math.max(0, totalVagasTotais - totalVagasOcupadas);
+  const turmasComAlunos = turmas.filter((t) => (t.vagasOcupadas || 0) > 0).length;
   const percentualOcupacao = totalVagasTotais > 0 ? Math.round((totalVagasOcupadas / totalVagasTotais) * 100) : 0;
 
-  // Busca o funcionário do RH correspondente ao responsável cadastrado
+  // Busca o funcionário do RH correspondente ao responsável cadastrado (exato primeiro)
   const responsavelRh = useMemo(() => {
     if (!nucleo.nomeResponsavel) return null;
-    const nomeAlvo = nucleo.nomeResponsavel.trim().toLowerCase();
+    const nomeAlvo = normalizarTextoBusca(nucleo.nomeResponsavel);
+    if (!nomeAlvo) return null;
+    const exato = funcionarios.find((f) => normalizarTextoBusca(f.nomeCompleto) === nomeAlvo);
+    if (exato) return exato;
     return funcionarios.find((f) => {
-      const nomeFunc = f.nomeCompleto.trim().toLowerCase();
-      return nomeFunc === nomeAlvo || nomeFunc.includes(nomeAlvo) || nomeAlvo.includes(nomeFunc);
-    });
+      const nomeFunc = normalizarTextoBusca(f.nomeCompleto);
+      return nomeFunc.includes(nomeAlvo) || nomeAlvo.includes(nomeFunc);
+    }) ?? null;
   }, [nucleo.nomeResponsavel, funcionarios]);
 
   // Iniciais para o avatar
@@ -136,19 +164,48 @@ export function DetalhesNucleoView({
     });
   }, [turmas, buscaTurma]);
 
-  // Filtro de beneficiários em tempo real
+  // Filtro de beneficiários em tempo real (nome, nome social, matrícula, CPF com ou sem pontuação e status)
   const beneficiariosFiltrados = useMemo(() => {
-    if (!buscaBeneficiario.trim()) return beneficiarios;
-    const q = buscaBeneficiario.toLowerCase();
+    const qTexto = normalizarTextoBusca(buscaBeneficiario);
+    const qDigits = buscaBeneficiario.replace(/\D/g, "");
+
     return beneficiarios.filter((b) => {
-      const nomeMatch = b.nomeCompleto?.toLowerCase().includes(q);
-      const matMatch = b.matricula?.toLowerCase().includes(q);
-      return nomeMatch || matMatch;
+      if (filtroStatusBeneficiario) {
+        if (normalizarStatusBeneficiario(b.status) !== filtroStatusBeneficiario) return false;
+      }
+      if (!qTexto && !qDigits) return true;
+
+      const nomeMatch = normalizarTextoBusca(b.nomeCompleto).includes(qTexto);
+      const socialMatch = normalizarTextoBusca(b.nomeSocial).includes(qTexto);
+      const matTextoMatch = normalizarTextoBusca(b.matricula).includes(qTexto);
+      const cpfTextoMatch = (b.cpf || "").toLowerCase().includes(qTexto);
+
+      let digitsMatch = false;
+      if (qDigits.length > 0) {
+        const cpfDigits = (b.cpf || "").replace(/\D/g, "");
+        const matDigits = (b.matricula || "").replace(/\D/g, "");
+        digitsMatch = cpfDigits.includes(qDigits) || matDigits.includes(qDigits);
+      }
+
+      return nomeMatch || socialMatch || matTextoMatch || cpfTextoMatch || digitsMatch;
     });
-  }, [beneficiarios, buscaBeneficiario]);
+  }, [beneficiarios, buscaBeneficiario, filtroStatusBeneficiario]);
 
   return (
     <div className="flex flex-col gap-6 animate-fade-in text-zinc-900 dark:text-zinc-100">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <LinkButton href="/nucleos" variant="outline" size="sm">
+          <ArrowLeft className="h-4 w-4" />
+          Voltar para {termoLocalPlural}
+        </LinkButton>
+      </div>
+
+      {erroCarregamento && (
+        <div className="flex items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span>{erroCarregamento}</span>
+        </div>
+      )}
       
       {/* ========================================================================= */}
       {/* HERO / CABEÇALHO OPERACIONAL DO NÚCLEO */}
@@ -279,7 +336,7 @@ export function DetalhesNucleoView({
               Grade de Horários
             </button>
 
-            {!isCoordenador && (
+            {canManage && (
               <Link
                 href={`/nucleos/${nucleo.id}/editar`}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-sm font-semibold shadow-2xs transition-all"
@@ -305,7 +362,7 @@ export function DetalhesNucleoView({
                 <ClipboardCheck className="w-4 h-4" />
                 Iniciar Supervisão
               </Link>
-            ) : (
+            ) : canManage ? (
               <Link
                 href={`/turmas/novo?nucleoId=${nucleo.id}`}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold shadow-sm hover:shadow-md transition-all cursor-pointer"
@@ -313,7 +370,7 @@ export function DetalhesNucleoView({
                 <Plus className="w-4 h-4" />
                 Nova {termoTurma}
               </Link>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -340,10 +397,12 @@ export function DetalhesNucleoView({
             <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 block mb-1">{termoTurmas} Ativas</span>
             <div className="flex items-baseline gap-2">
               <span className="text-2xl font-black text-zinc-900 dark:text-zinc-100 font-mono">{turmas.length}</span>
-              <span className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold">100% cadastradas</span>
+              <span className="text-xs text-sky-600 dark:text-sky-400 font-semibold">
+                {turmas.length > 0 ? `${turmasComAlunos} com alunos` : "Sem turmas"}
+              </span>
             </div>
             <p className="text-[11px] text-zinc-400 mt-1">
-              Média de {turmas.length > 0 ? Math.round(totalVagasTotais / turmas.length) : 0} vagas/turma
+              Média de {turmas.length > 0 ? Math.round(totalVagasTotais / turmas.length) : 0} vagas/turma • {totalVagasLivres} livres
             </p>
           </div>
 
@@ -351,9 +410,9 @@ export function DetalhesNucleoView({
           <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-100 dark:border-zinc-800/80">
             <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 block mb-1">{termoBeneficiarios}</span>
             <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-black text-zinc-900 dark:text-zinc-100 font-mono">{totalBeneficiarios}</span>
-              <span className={`text-xs font-medium ${totalBeneficiarios === 0 ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400"}`}>
-                {totalBeneficiarios === 0 ? "Pronto para matrículas" : `${beneficiariosAtivos} ativos`}
+              <span className="text-2xl font-black text-zinc-900 dark:text-zinc-100 font-mono">{totalAlunosNucleo}</span>
+              <span className={`text-xs font-medium ${totalAlunosNucleo === 0 ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400"}`}>
+                {totalAlunosNucleo === 0 ? "Pronto para matrículas" : `${beneficiariosAtivos} ativos`}
               </span>
             </div>
             <p className="text-[11px] text-zinc-400 mt-1">
@@ -361,20 +420,54 @@ export function DetalhesNucleoView({
             </p>
           </div>
 
-          {/* KPI 4: Ação de Campo / Supervisão */}
+          {/* KPI 4: Ação de Campo / Supervisão Real */}
           <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-100 dark:border-zinc-800/80 flex flex-col justify-between">
             <div>
               <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 block mb-1">Supervisão de Campo</span>
-              <div className="flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                <span className="text-sm font-bold text-zinc-800 dark:text-zinc-200">Regular</span>
-              </div>
+              {!indicadoresCampo ? (
+                <div className="flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 text-zinc-400" />
+                  <span className="text-sm font-bold text-zinc-600 dark:text-zinc-300">Indisponível</span>
+                </div>
+              ) : indicadoresCampo.pendenciasAbertas > 0 ? (
+                <div className="flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-500" />
+                  <span className="text-sm font-bold text-amber-700 dark:text-amber-400">
+                    {indicadoresCampo.pendenciasAbertas} pendência(s) aberta(s)
+                  </span>
+                </div>
+              ) : indicadoresCampo.totalSupervisoes > 0 ? (
+                <div className="flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                  <span className="text-sm font-bold text-zinc-800 dark:text-zinc-200">
+                    {indicadoresCampo.totalSupervisoes} vistoria(s)
+                  </span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <Clock className="w-4 h-4 text-zinc-400" />
+                  <span className="text-sm font-bold text-zinc-600 dark:text-zinc-300">Sem vistorias</span>
+                </div>
+              )}
+              {indicadoresCampo && (
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  {indicadoresCampo.ultimaSupervisaoData
+                    ? `Última em ${formatarData(indicadoresCampo.ultimaSupervisaoData)}`
+                    : "Nenhuma visita registrada"}
+                </p>
+              )}
             </div>
             <Link
-              href={`/supervisoes/nova?nucleoId=${nucleo.id}`}
+              href={
+                indicadoresCampo && indicadoresCampo.pendenciasAbertas > 0
+                  ? `/pendencias-gerais?nucleoId=${nucleo.id}`
+                  : `/supervisoes/nova?nucleoId=${nucleo.id}`
+              }
               className="text-[11px] text-sky-600 dark:text-sky-400 font-semibold hover:underline mt-1 block"
             >
-              Registrar visita técnica &rarr;
+              {indicadoresCampo && indicadoresCampo.pendenciasAbertas > 0
+                ? "Ver pendências abertas →"
+                : "Registrar visita técnica →"}
             </Link>
           </div>
 
@@ -412,7 +505,7 @@ export function DetalhesNucleoView({
             <Users2 className="w-4 h-4" />
             {termoBeneficiarios}
             <span className="ml-1 px-2 py-0.5 rounded-full text-xs bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 font-mono">
-              {totalBeneficiarios}
+              {totalAlunosNucleo}
             </span>
           </button>
 
@@ -528,7 +621,7 @@ export function DetalhesNucleoView({
                 </button>
               </div>
 
-              {!isCoordenador && (
+              {canManage && (
                 <Link
                   href={`/turmas/novo?nucleoId=${nucleo.id}`}
                   className="ml-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow-2xs transition-all"
@@ -650,33 +743,41 @@ export function DetalhesNucleoView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                    {turmasFiltradas.map((turma) => (
-                      <tr key={turma.id} className="hover:bg-zinc-50/50 dark:hover:bg-zinc-800/40 transition-colors">
-                        <td className="px-4 py-3.5 font-mono text-zinc-500">{turma.id.substring(0, 8)}</td>
-                        <td className="px-4 py-3.5 font-bold text-zinc-900 dark:text-zinc-100">
-                          {formatarNomeGrupo(turma.nome, t("turma", "Grupo", false, turma.atividade))}
-                        </td>
-                        <td className="px-4 py-3.5 text-zinc-600 dark:text-zinc-300 font-medium">
-                          {(turma.responsaveisNomes && turma.responsaveisNomes.length > 0)
-                            ? turma.responsaveisNomes.join(", ")
-                            : (turma.responsaveis ?? []).join(", ") || "-"}
-                        </td>
-                        <td className="px-4 py-3.5">
-                          <Badge tone="sky">{turma.vagasOcupadas ?? 0}/{turma.vagasTotais}</Badge>
-                        </td>
-                        <td className="px-4 py-3.5 text-zinc-600 dark:text-zinc-300">
-                          {turma.dataInicio ? formatarData(turma.dataInicio) : "-"}
-                        </td>
-                        <td className="px-4 py-3.5 text-right space-x-2">
-                          <Link href={`/turmas/${turma.id}/presenca`} className="text-sky-600 hover:underline font-semibold">
-                            Chamada
-                          </Link>
-                          <Link href={`/turmas/${turma.id}`} className="text-zinc-500 hover:text-zinc-900 dark:hover:text-white font-medium">
-                            Acessar &rarr;
-                          </Link>
+                    {turmasFiltradas.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-4 py-8 text-center text-sm text-zinc-500">
+                          Nenhuma {termoTurma.toLowerCase()} encontrada para a busca.
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      turmasFiltradas.map((turma) => (
+                        <tr key={turma.id} className="hover:bg-zinc-50/50 dark:hover:bg-zinc-800/40 transition-colors">
+                          <td className="px-4 py-3.5 font-mono text-zinc-500">{turma.id.substring(0, 8)}</td>
+                          <td className="px-4 py-3.5 font-bold text-zinc-900 dark:text-zinc-100">
+                            {formatarNomeGrupo(turma.nome, t("turma", "Grupo", false, turma.atividade))}
+                          </td>
+                          <td className="px-4 py-3.5 text-zinc-600 dark:text-zinc-300 font-medium">
+                            {(turma.responsaveisNomes && turma.responsaveisNomes.length > 0)
+                              ? turma.responsaveisNomes.join(", ")
+                              : (turma.responsaveis ?? []).join(", ") || "-"}
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <Badge tone="sky">{turma.vagasOcupadas ?? 0}/{turma.vagasTotais}</Badge>
+                          </td>
+                          <td className="px-4 py-3.5 text-zinc-600 dark:text-zinc-300">
+                            {turma.dataInicio ? formatarData(turma.dataInicio) : "-"}
+                          </td>
+                          <td className="px-4 py-3.5 text-right space-x-2">
+                            <Link href={`/turmas/${turma.id}/presenca`} className="text-sky-600 hover:underline font-semibold">
+                              Chamada
+                            </Link>
+                            <Link href={`/turmas/${turma.id}`} className="text-zinc-500 hover:text-zinc-900 dark:hover:text-white font-medium">
+                              Acessar &rarr;
+                            </Link>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -693,20 +794,38 @@ export function DetalhesNucleoView({
         <section className="space-y-4">
           
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-white dark:bg-zinc-900 p-3.5 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-2xs">
-            <div className="flex items-center gap-2 flex-1 max-w-md">
-              <div className="relative w-full">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1 max-w-2xl">
+              <div className="relative flex-1">
                 <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={buscaBeneficiario}
                   onChange={(e) => setBuscaBeneficiario(e.target.value)}
-                  placeholder={`Buscar ficha de ${termoBeneficiario.toLowerCase()} por nome ou CPF...`}
+                  placeholder={`Buscar ficha de ${termoBeneficiario.toLowerCase()} por nome, matrícula ou CPF...`}
                   className="w-full pl-9 pr-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-xs font-medium text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-hidden focus:ring-2 focus:ring-sky-500"
                 />
               </div>
+              <select
+                value={filtroStatusBeneficiario}
+                onChange={(e) => setFiltroStatusBeneficiario(e.target.value)}
+                aria-label="Filtrar por status"
+                className="px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-xs font-medium text-zinc-800 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-sky-500"
+              >
+                <option value="">Todos os status</option>
+                {STATUS_BENEFICIARIO_OPCOES.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              {(buscaBeneficiario || filtroStatusBeneficiario) && (
+                <span className="text-xs text-zinc-500">
+                  {beneficiariosFiltrados.length} de {beneficiarios.length}
+                </span>
+              )}
               <Link href={`/nucleos/${nucleo.id}/beneficiarios`}>
                 <Button variant="outline" size="sm">Ver todos em lista</Button>
               </Link>
@@ -763,31 +882,47 @@ export function DetalhesNucleoView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                    {beneficiariosFiltrados.map((b) => (
-                      <tr key={b.id} className="hover:bg-zinc-50/50 dark:hover:bg-zinc-800/40 transition-colors">
-                        <td className="px-4 py-3 font-mono text-zinc-500">{b.matricula ?? b.id.substring(0, 8)}</td>
-                        <td className="px-4 py-3 font-bold text-zinc-900 dark:text-zinc-100">{b.nomeCompleto}</td>
-                        <td className="px-4 py-3 text-zinc-600 dark:text-zinc-300">
-                          {b.dataNascimento ? `${calcularIdade(b.dataNascimento)} anos` : "-"}
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            b.status === "ativo"
-                              ? "bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300"
-                              : b.status === "pendente"
-                              ? "bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300"
-                              : "bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400"
-                          }`}>
-                            {b.status}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <Link href={`/beneficiarios/${b.id}`} className="text-sky-600 hover:underline font-semibold">
-                            Ficha &rarr;
-                          </Link>
+                    {beneficiariosFiltrados.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-8 text-center text-sm text-zinc-500">
+                          <p>Nenhum {termoBeneficiario.toLowerCase()} encontrado para os critérios de busca.</p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBuscaBeneficiario("");
+                              setFiltroStatusBeneficiario("");
+                            }}
+                            className="mt-2 text-xs font-semibold text-sky-600 hover:underline cursor-pointer"
+                          >
+                            Limpar busca
+                          </button>
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      beneficiariosFiltrados.map((b) => {
+                        const statusNorm = normalizarStatusBeneficiario(b.status);
+                        const dataValida = Boolean(b.dataNascimento && !isNaN(new Date(b.dataNascimento).getTime()));
+                        return (
+                          <tr key={b.id} className="hover:bg-zinc-50/50 dark:hover:bg-zinc-800/40 transition-colors">
+                            <td className="px-4 py-3 font-mono text-zinc-500">{b.matricula ?? b.id.substring(0, 8)}</td>
+                            <td className="px-4 py-3 font-bold text-zinc-900 dark:text-zinc-100">{b.nomeCompleto}</td>
+                            <td className="px-4 py-3 text-zinc-600 dark:text-zinc-300">
+                              {dataValida ? `${calcularIdade(b.dataNascimento)} anos` : "-"}
+                            </td>
+                            <td className="px-4 py-3">
+                              <Badge tone={statusBeneficiarioTone[statusNorm]}>
+                                {statusBeneficiarioLabel[statusNorm]}
+                              </Badge>
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <Link href={`/beneficiarios/${b.id}`} className="text-sky-600 hover:underline font-semibold">
+                                Ficha &rarr;
+                              </Link>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>

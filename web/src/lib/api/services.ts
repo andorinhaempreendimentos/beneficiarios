@@ -306,6 +306,15 @@ export interface NucleoApi {
   criadoEm: string;
 }
 
+export interface NucleoIndicadoresCampo {
+  totalSupervisoes: number;
+  ultimaSupervisaoData?: string;
+  ultimaSupervisaoStatus?: string;
+  ultimaAvaliacaoGeral?: string;
+  pendenciasAbertas: number;
+  pendenciasCriticas: number;
+}
+
 export interface NucleoResumoMeta {
   id: string;
   nome: string;
@@ -1092,6 +1101,18 @@ function contarBeneficiariosEscopo(
   return beneficiarioIds.size;
 }
 
+async function fetchOpcoesTabela(
+  table: 'objetos' | 'organizacoes' | 'regioes' | 'atividades',
+): Promise<{ id: string; nome: string }[]> {
+  const sb = await getSupabase();
+  const { data, error } = await (sb.from(table as any) as any)
+    .select('id, nome')
+    .is('deleted_at', null)
+    .order('nome', { ascending: true });
+  if (error) throw error;
+  return (data ?? []).map((item: any) => ({ id: item.id, nome: item.nome }));
+}
+
 export const objetosApi = {
   async list(p?: QP): Promise<Paginated<ObjetoApi>> {
     const sb = await getSupabase();
@@ -1159,14 +1180,7 @@ export const objetosApi = {
     return resumo;
   },
   async listOpcoes(): Promise<{ id: string; nome: string }[]> {
-    const sb = await getSupabase();
-    const { data, error } = await sb
-      .from('objetos')
-      .select('id, nome')
-      .is('deleted_at', null)
-      .order('nome', { ascending: true });
-    if (error) throw error;
-    return (data ?? []).map((o: any) => ({ id: o.id, nome: o.nome }));
+    return fetchOpcoesTabela('objetos');
   },
   async get(id: string): Promise<ObjetoApi> {
     const sb = await getSupabase();
@@ -1495,6 +1509,9 @@ export const organizacoesApi = {
     const { error } = await sb.from('organizacoes').update({ deleted_at: new Date().toISOString() }).eq('id', id);
     if (error) throw error;
   },
+  async listOpcoes(): Promise<{ id: string; nome: string }[]> {
+    return fetchOpcoesTabela('organizacoes');
+  },
 };
 
 type OrganizacaoUpdateRow = Database['public']['Tables']['organizacoes']['Update'];
@@ -1530,31 +1547,95 @@ export const nucleosApi = {
   async list(p?: QP): Promise<Paginated<NucleoApi>> {
     const sb = await getSupabase();
     const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
+
+    if (p?.nucleoIds && Array.isArray(p.nucleoIds) && p.nucleoIds.length === 0) {
+      return { data: [], total: 0, page, limit };
+    }
+
+    let allowedNucleoIds: Set<string> | null =
+      p?.nucleoIds && Array.isArray(p.nucleoIds) ? new Set(p.nucleoIds as string[]) : null;
+
+    if (p?.nucleoId) {
+      const nid = String(p.nucleoId);
+      if (allowedNucleoIds && !allowedNucleoIds.has(nid)) {
+        return { data: [], total: 0, page, limit };
+      }
+      allowedNucleoIds = new Set([nid]);
+    }
+
+    if (p?.atividadeId) {
+      const { data: atvRows, error: atvErr } = await sb
+        .from('nucleo_atividades')
+        .select('nucleo_id')
+        .eq('atividade_id', String(p.atividadeId));
+      if (atvErr) throw atvErr;
+      const atvNucleoIds = new Set((atvRows ?? []).map((r: any) => r.nucleo_id as string).filter(Boolean));
+      if (atvNucleoIds.size === 0) return { data: [], total: 0, page, limit };
+      if (allowedNucleoIds) {
+        const intersected = Array.from(allowedNucleoIds).filter((id) => atvNucleoIds.has(id));
+        if (intersected.length === 0) return { data: [], total: 0, page, limit };
+        allowedNucleoIds = new Set(intersected);
+      } else {
+        allowedNucleoIds = atvNucleoIds;
+      }
+    }
+
+    let allowedOrgIds: string[] | null = null;
+    if (p?.objetoId) {
+      const objId = String(p.objetoId);
+      const [{ data: objRow, error: objErr }, { data: orgsObj, error: orgErr }] = await Promise.all([
+        sb.from('objetos').select('organizacao_id').eq('id', objId).maybeSingle(),
+        sb.from('organizacoes').select('id').eq('objeto_id', objId).is('deleted_at', null),
+      ]);
+      if (objErr) throw objErr;
+      if (orgErr) throw orgErr;
+      const orgSet = new Set<string>();
+      if (objRow?.organizacao_id) orgSet.add(objRow.organizacao_id);
+      for (const o of orgsObj ?? []) orgSet.add(o.id);
+      if (orgSet.size === 0) return { data: [], total: 0, page, limit };
+      if (p?.organizacaoId && !orgSet.has(String(p.organizacaoId))) {
+        return { data: [], total: 0, page, limit };
+      }
+      allowedOrgIds = Array.from(orgSet);
+    }
+
     let q = (sb.from('nucleos' as any) as any)
       .select('*, organizacoes(id, nome, objeto_id), regioes(id, nome), nucleo_atividades(atividade_id)', { count: 'exact' })
       .is('deleted_at', null);
-    if (p?.busca) q = q.ilike('identificacao', `%${p.busca}%`);
-    if (p?.organizacaoId) q = q.eq('organizacao_id', p.organizacaoId as string);
-    if (p?.regiaoId) q = q.eq('regiao_id', p.regiaoId as string);
-    if (p?.cidade) q = q.ilike('cidade', `%${p.cidade}%`);
+
+    if (p?.busca) {
+      const term = String(p.busca).trim().replace(/[(),%]/g, '');
+      if (term) q = q.or(`identificacao.ilike.%${term}%,nome_local.ilike.%${term}%`);
+    }
+    if (allowedNucleoIds) {
+      const ids = Array.from(allowedNucleoIds);
+      q = ids.length === 1 ? q.eq('id', ids[0]) : q.in('id', ids);
+    }
+    if (p?.organizacaoId) {
+      q = q.eq('organizacao_id', String(p.organizacaoId));
+    } else if (allowedOrgIds) {
+      q = allowedOrgIds.length === 1 ? q.eq('organizacao_id', allowedOrgIds[0]) : q.in('organizacao_id', allowedOrgIds);
+    }
+    if (p?.regiaoId) q = q.eq('regiao_id', String(p.regiaoId));
+    if (p?.estado) {
+      const uf = String(p.estado);
+      q = uf === 'Não informado' ? q.or('estado.is.null,estado.eq.') : q.eq('estado', uf);
+    }
+    if (p?.cidadeExata) {
+      const cid = String(p.cidadeExata);
+      q = cid === 'Não informada' ? q.or('cidade.is.null,cidade.eq.') : q.eq('cidade', cid);
+    }
+    if (p?.cidade) {
+      const cidTerm = String(p.cidade).trim().replace(/[(),%]/g, '');
+      if (cidTerm) q = q.ilike('cidade', `%${cidTerm}%`);
+    }
     if (bool(p?.emFuncionamento) !== undefined) q = q.eq('em_funcionamento', bool(p?.emFuncionamento)!);
     if (bool(p?.disponivelPreInscricao) !== undefined) q = q.eq('disponivel_pre_inscricao', bool(p?.disponivelPreInscricao)!);
-    
+
     const { data, count, error } = await q.order('identificacao', { ascending: true }).range(from, to);
     if (error) throw error;
 
-    let items = (data ?? []).map((r: any) => ({
-      ...mapNucleo(r),
-      organizacao: r.organizacoes ? { id: r.organizacoes.id, nome: r.organizacoes.nome, objetoId: r.organizacoes.objeto_id } : undefined,
-    }));
-
-    if (p?.objetoId) {
-      items = items.filter((n: any) => n.organizacao?.objetoId === p.objetoId);
-    }
-    if (p?.atividadeId) {
-      items = items.filter((n: any) => n.atividadeIds && n.atividadeIds.includes(p.atividadeId as string));
-    }
-
+    const items = (data ?? []).map(mapNucleo);
     return { data: items, total: count ?? 0, page, limit };
   },
   async get(id: string): Promise<NucleoApi> {
@@ -1569,32 +1650,38 @@ export const nucleosApi = {
   async create(body: Record<string, unknown>): Promise<NucleoApi> {
     const sb = createClient();
     const atividadeIds = (body.atividadeIds as string[]) || [];
-    const { data, error } = await sb.from('nucleos').insert(toNucleoRow(body)).select('*, nucleo_atividades(atividade_id)').single();
+    const { data, error } = await sb.from('nucleos').insert(toNucleoRow(body)).select('id').single();
     if (error) throw error;
 
     if (atividadeIds.length > 0) {
-      await sb.from('nucleo_atividades' as any).insert(atividadeIds.map((aId) => ({ nucleo_id: data.id, atividade_id: aId })));
+      const { error: naErr } = await sb
+        .from('nucleo_atividades' as any)
+        .insert(atividadeIds.map((aId) => ({ nucleo_id: data.id, atividade_id: aId })));
+      if (naErr) throw naErr;
     }
-    return mapNucleo({ ...data, nucleo_atividades: atividadeIds.map((aId) => ({ atividade_id: aId })) });
+    return this.get(data.id);
   },
   async update(id: string, body: Record<string, unknown>): Promise<NucleoApi> {
     const sb = createClient();
     const atividadeIds = body.atividadeIds as string[] | undefined;
-    const { data, error } = await sb.from('nucleos').update(toNucleoRow(body)).eq('id', id).select('*, nucleo_atividades(atividade_id)').single();
-    if (error) throw error;
+    const patchRow = toNucleoUpdateRow(body);
+
+    if (Object.keys(patchRow).length > 0) {
+      const { error } = await sb.from('nucleos').update(patchRow).eq('id', id).select('id').single();
+      if (error) throw error;
+    }
 
     if (atividadeIds !== undefined) {
-      await sb.from('nucleo_atividades' as any).delete().eq('nucleo_id', id);
+      const { error: delErr } = await sb.from('nucleo_atividades' as any).delete().eq('nucleo_id', id);
+      if (delErr) throw delErr;
       if (atividadeIds.length > 0) {
-        await sb.from('nucleo_atividades' as any).insert(atividadeIds.map((aId) => ({ nucleo_id: id, atividade_id: aId })));
+        const { error: insErr } = await sb
+          .from('nucleo_atividades' as any)
+          .insert(atividadeIds.map((aId) => ({ nucleo_id: id, atividade_id: aId })));
+        if (insErr) throw insErr;
       }
     }
-    return mapNucleo({
-      ...data,
-      nucleo_atividades: atividadeIds !== undefined
-        ? atividadeIds.map((aId) => ({ atividade_id: aId }))
-        : data.nucleo_atividades,
-    });
+    return this.get(id);
   },
   async remove(id: string): Promise<void> {
     const sb = createClient();
@@ -1614,14 +1701,110 @@ export const nucleosApi = {
       .filter((a: any) => Boolean(a) && !a.deleted_at)
       .map(mapAtividade);
   },
+  async listBeneficiarios(nucleoId: string): Promise<BeneficiarioApi[]> {
+    const sb = await getSupabase();
+    const [diretos, gruposRes] = await Promise.all([
+      beneficiariosApi.listAll({ nucleoId }),
+      sb.from('grupos').select('id').eq('nucleo_id', nucleoId).is('deleted_at', null),
+    ]);
+    if (gruposRes.error) throw gruposRes.error;
+
+    const grupoIds = (gruposRes.data ?? []).map((g: any) => g.id as string);
+    const idsPresentes = new Set(diretos.map((b) => b.id));
+    let extras: BeneficiarioApi[] = [];
+
+    if (grupoIds.length > 0) {
+      const vinculos = await fetchAllInBatches((from, to) =>
+        sb
+          .from('beneficiario_grupos')
+          .select('beneficiario_id')
+          .in('grupo_id', grupoIds)
+          .eq('status', 'ativo')
+          .is('deleted_at', null)
+          .range(from, to),
+      );
+      const missingIds = Array.from(
+        new Set(
+          vinculos
+            .map((v: any) => v.beneficiario_id as string)
+            .filter((bid) => bid && !idsPresentes.has(bid)),
+        ),
+      );
+
+      if (missingIds.length > 0) {
+        const BENEFICIARIO_FULL_SELECT = '*, nucleos(*), beneficiario_grupos(*, grupos(*, nucleos(*), atividades(*)))';
+        for (let i = 0; i < missingIds.length; i += 50) {
+          const chunk = missingIds.slice(i, i + 50);
+          let { data: rowsChunk, error: chunkErr } = await sb
+            .from('beneficiarios')
+            .select(BENEFICIARIO_FULL_SELECT)
+            .in('id', chunk)
+            .is('deleted_at', null);
+          if (chunkErr) {
+            const fallbackRes = await sb
+              .from('beneficiarios')
+              .select('*')
+              .in('id', chunk)
+              .is('deleted_at', null);
+            if (fallbackRes.error) throw fallbackRes.error;
+            rowsChunk = fallbackRes.data as any;
+          }
+          for (const row of rowsChunk ?? []) {
+            extras.push(mapBeneficiario(row));
+          }
+        }
+      }
+    }
+
+    return [...diretos, ...extras].sort((a, b) =>
+      a.nomeCompleto.localeCompare(b.nomeCompleto, 'pt-BR'),
+    );
+  },
+  async getIndicadoresCampo(nucleoId: string): Promise<NucleoIndicadoresCampo> {
+    const sb = await getSupabase();
+    const [supRes, pendRes] = await Promise.all([
+      (sb.from('supervisoes' as any) as any)
+        .select('id, data_supervisao, status, estrutura_avaliacao, materiais_avaliacao, uniformes_avaliacao', { count: 'exact' })
+        .eq('nucleo_id', nucleoId)
+        .is('deleted_at', null)
+        .order('data_supervisao', { ascending: false })
+        .limit(1),
+      (sb.from('pendencias_gerais' as any) as any)
+        .select('id, gravidade')
+        .eq('nucleo_id', nucleoId)
+        .is('deleted_at', null)
+        .in('status', ['aberta', 'em_andamento']),
+    ]);
+    if (supRes.error) throw supRes.error;
+    if (pendRes.error) throw pendRes.error;
+
+    const ultima = (supRes.data ?? [])[0];
+    const pends = pendRes.data ?? [];
+    return {
+      totalSupervisoes: supRes.count ?? 0,
+      ultimaSupervisaoData: ultima?.data_supervisao ?? undefined,
+      ultimaSupervisaoStatus: ultima?.status ?? undefined,
+      ultimaAvaliacaoGeral: ultima?.estrutura_avaliacao ?? ultima?.materiais_avaliacao ?? undefined,
+      pendenciasAbertas: pends.length,
+      pendenciasCriticas: pends.filter((p: any) => p.gravidade === 'critica' || p.gravidade === 'alta').length,
+    };
+  },
   async resumoMetas(): Promise<NucleosResumoResultado> {
     const sb = createClient();
-    const [nucleosRes, turmasRes, benefs] = await Promise.all([
+    const [nucleosRes, orgsRes, objsRes, turmasRes, benefs] = await Promise.all([
       sb
         .from('nucleos')
-        .select('id, identificacao, nome_local, cidade, estado, em_funcionamento')
+        .select('id, identificacao, nome_local, cidade, estado, em_funcionamento, organizacao_id')
         .is('deleted_at', null)
         .order('identificacao', { ascending: true }),
+      sb
+        .from('organizacoes')
+        .select('id, objeto_id')
+        .is('deleted_at', null),
+      sb
+        .from('objetos')
+        .select('id, organizacao_id, meta_beneficiarios, meta_nucleos')
+        .is('deleted_at', null),
       sb
         .from('grupos')
         .select('id, nucleo_id, vagas_totais')
@@ -1629,7 +1812,7 @@ export const nucleosApi = {
       fetchAllInBatches((from, to) =>
         sb
           .from('beneficiarios')
-          .select('id, nucleo_id, beneficiario_grupos(grupos(nucleo_id))')
+          .select('id, nucleo_id, beneficiario_grupos(status, deleted_at, grupos(nucleo_id))')
           .is('deleted_at', null)
           .eq('status', 'ativo')
           .order('id', { ascending: true })
@@ -1638,37 +1821,73 @@ export const nucleosApi = {
     ]);
 
     if (nucleosRes.error) throw nucleosRes.error;
+    if (orgsRes.error) throw orgsRes.error;
+    if (objsRes.error) throw objsRes.error;
     if (turmasRes.error) throw turmasRes.error;
 
-    const mapAlunos = new Map<string, number>();
-    for (const b of (benefs || [])) {
-      let nid = (b as any).nucleo_id;
-      const bgList = (b as any).beneficiario_grupos;
-      if (!nid && bgList && bgList.length > 0) {
-        nid = bgList[0]?.grupos?.nucleo_id;
+    const objPorId = new Map<string, any>();
+    const objPorOrgId = new Map<string, any>();
+    for (const obj of objsRes.data || []) {
+      objPorId.set(obj.id, obj);
+      if (obj.organizacao_id && !objPorOrgId.has(obj.organizacao_id)) {
+        objPorOrgId.set(obj.organizacao_id, obj);
       }
-      if (nid) mapAlunos.set(nid, (mapAlunos.get(nid) ?? 0) + 1);
+    }
+
+    const metaPorOrgId = new Map<string, number>();
+    for (const org of orgsRes.data || []) {
+      const obj = (org.objeto_id ? objPorId.get(org.objeto_id) : undefined) ?? objPorOrgId.get(org.id);
+      if (obj?.meta_beneficiarios && obj?.meta_nucleos && obj.meta_nucleos > 0) {
+        metaPorOrgId.set(org.id, Math.max(1, Math.round(obj.meta_beneficiarios / obj.meta_nucleos)));
+      }
+    }
+
+    const alunosPorNucleo = new Map<string, Set<string>>();
+    const alunosUnicos = new Set<string>();
+    const vincularAluno = (nid: string | undefined | null, bid: string) => {
+      if (!nid) return;
+      let set = alunosPorNucleo.get(nid);
+      if (!set) {
+        set = new Set<string>();
+        alunosPorNucleo.set(nid, set);
+      }
+      set.add(bid);
+      alunosUnicos.add(bid);
+    };
+
+    for (const b of benefs || []) {
+      const bid = (b as any).id as string;
+      const diretoNid = (b as any).nucleo_id as string | null | undefined;
+      if (diretoNid) vincularAluno(diretoNid, bid);
+
+      const bgList = (b as any).beneficiario_grupos as any[] | undefined;
+      for (const bg of bgList ?? []) {
+        if (bg?.deleted_at) continue;
+        if (bg?.status && bg.status !== 'ativo') continue;
+        const grupoNid = bg?.grupos?.nucleo_id as string | undefined;
+        if (grupoNid) vincularAluno(grupoNid, bid);
+      }
     }
 
     const mapVagas = new Map<string, number>();
-    for (const t of (turmasRes.data || [])) {
+    for (const t of turmasRes.data || []) {
       if (t.nucleo_id) {
         mapVagas.set(t.nucleo_id, (mapVagas.get(t.nucleo_id) ?? 0) + (t.vagas_totais || 0));
       }
     }
 
-    let totalAlunos = 0;
     let totalVagas = 0;
+    let totalMeta = 0;
     let nucleosComMetaAtingida = 0;
-    const metaPadrao = 100;
 
     const nucleos: NucleoResumoMeta[] = (nucleosRes.data || []).map((n: any) => {
-      const alunos = mapAlunos.get(n.id) ?? 0;
+      const alunos = alunosPorNucleo.get(n.id)?.size ?? 0;
       const vagas = mapVagas.get(n.id) ?? 0;
-      const pct = Math.min(100, Math.round((alunos / metaPadrao) * 100));
-      if (alunos >= metaPadrao) nucleosComMetaAtingida++;
-      totalAlunos += alunos;
+      const metaNucleo = (n.organizacao_id ? metaPorOrgId.get(n.organizacao_id) : undefined) ?? 100;
+      const pct = metaNucleo > 0 ? Math.min(100, Math.round((alunos / metaNucleo) * 100)) : 0;
+      if (alunos >= metaNucleo) nucleosComMetaAtingida++;
       totalVagas += vagas;
+      totalMeta += metaNucleo;
 
       return {
         id: n.id,
@@ -1678,18 +1897,18 @@ export const nucleosApi = {
         estado: n.estado ?? undefined,
         totalBanco: alunos,
         totalVagas: vagas,
-        meta: metaPadrao,
+        meta: metaNucleo,
         percentual: pct,
-        statusMeta: (alunos >= metaPadrao ? 'atingida' : alunos > 0 ? 'em_andamento' : 'zerado') as 'atingida' | 'em_andamento' | 'zerado',
+        statusMeta: (alunos >= metaNucleo ? 'atingida' : alunos > 0 ? 'em_andamento' : 'zerado') as 'atingida' | 'em_andamento' | 'zerado',
         emFuncionamento: n.em_funcionamento !== false,
       };
     }).sort((a, b) => b.totalBanco - a.totalBanco);
 
     return {
       nucleos,
-      totalAlunos,
+      totalAlunos: alunosUnicos.size,
       totalVagas,
-      totalMeta: nucleos.length * metaPadrao,
+      totalMeta,
       nucleosComMetaAtingida,
     };
   },
@@ -1844,36 +2063,55 @@ export const regioesApi = {
       .eq('id', id);
     if (error) throw error;
   },
+  async listOpcoes(): Promise<{ id: string; nome: string }[]> {
+    return fetchOpcoesTabela('regioes');
+  },
 };
+
+type NucleoUpdateRow = Database['public']['Tables']['nucleos']['Update'];
+
+function toNucleoUpdateRow(b: Record<string, unknown>): NucleoUpdateRow {
+  const row: NucleoUpdateRow = {};
+  if ('identificacao' in b && b.identificacao !== undefined) row.identificacao = String(b.identificacao ?? '');
+  if ('nomeLocal' in b) row.nome_local = (b.nomeLocal as string | null) || null;
+  if ('regiao' in b) row.regiao = (b.regiao as string | null) || null;
+  if ('regiaoId' in b) (row as any).regiao_id = uuidOrNull(b.regiaoId);
+  if ('cep' in b) row.cep = (b.cep as string | null) || null;
+  if ('endereco' in b) row.endereco = (b.endereco as string | null) || null;
+  if ('numero' in b) row.numero = (b.numero as string | null) || null;
+  if ('cidade' in b) row.cidade = (b.cidade as string | null) || null;
+  if ('estado' in b) row.estado = (b.estado as string | null) || null;
+  if ('bairro' in b) row.bairro = (b.bairro as string | null) || null;
+  if ('complemento' in b) row.complemento = (b.complemento as string | null) || null;
+  if ('latitude' in b) row.latitude = (b.latitude as number | null | undefined) ?? null;
+  if ('longitude' in b) row.longitude = (b.longitude as number | null | undefined) ?? null;
+  if ('nomeResponsavel' in b) row.nome_responsavel = (b.nomeResponsavel as string | null) || null;
+  if ('telefoneContato' in b) row.telefone_contato = (b.telefoneContato as string | null) || null;
+  if ('organizacaoId' in b) row.organizacao_id = uuidOrNull(b.organizacaoId) as any;
+  if ('dataInicio' in b && b.dataInicio !== undefined) row.data_inicio = (b.dataInicio as string) || getDataHojeBrasil();
+  if ('dataFechamento' in b) row.data_fechamento = (b.dataFechamento as string | null) || null;
+  if ('emFuncionamento' in b && b.emFuncionamento !== undefined) row.em_funcionamento = Boolean(b.emFuncionamento);
+  if ('disponivelPreInscricao' in b && b.disponivelPreInscricao !== undefined) {
+    row.disponivel_pre_inscricao = Boolean(b.disponivelPreInscricao);
+  }
+  if ('tipoRestricaoChamada' in b && b.tipoRestricaoChamada !== undefined) {
+    row.tipo_restricao_chamada = b.tipoRestricaoChamada as 'data' | 'horario';
+  }
+  if ('permitirChamadaRetroativa' in b) row.permitir_chamada_retroativa = Boolean(b.permitirChamadaRetroativa);
+  if ('toleranciaInicioMinutos' in b) row.tolerancia_inicio_minutos = (b.toleranciaInicioMinutos as number | null | undefined) ?? null;
+  if ('toleranciaFimMinutos' in b) row.tolerancia_fim_minutos = (b.toleranciaFimMinutos as number | null | undefined) ?? null;
+  if ('diasLimiteRetroativo' in b) row.dias_limite_retroativo = (b.diasLimiteRetroativo as number | null | undefined) ?? null;
+  if ('exibirCardAguardandoTurma' in b && b.exibirCardAguardandoTurma !== undefined) {
+    (row as any).exibir_card_aguardando_turma = Boolean(b.exibirCardAguardandoTurma);
+  }
+  return row;
+}
 
 function toNucleoRow(b: Record<string, unknown>): Database['public']['Tables']['nucleos']['Insert'] {
   return {
-    identificacao: b.identificacao as string,
-    nome_local: b.nomeLocal as string | null | undefined,
-    regiao: b.regiao as string | null | undefined,
-    regiao_id: uuidOrNull(b.regiaoId) as any,
-    cep: b.cep as string | null | undefined,
-    endereco: b.endereco as string | null | undefined,
-    numero: b.numero as string | null | undefined,
-    cidade: b.cidade as string | null | undefined,
-    estado: b.estado as string | null | undefined,
-    bairro: b.bairro as string | null | undefined,
-    complemento: b.complemento as string | null | undefined,
-    latitude: b.latitude as number | null | undefined,
-    longitude: b.longitude as number | null | undefined,
-    nome_responsavel: b.nomeResponsavel as string | null | undefined,
-    telefone_contato: b.telefoneContato as string | null | undefined,
-    organizacao_id: uuidOrNull(b.organizacaoId) as any,
     data_inicio: (b.dataInicio as string) || getDataHojeBrasil(),
-    data_fechamento: b.dataFechamento as string | null | undefined,
-    em_funcionamento: b.emFuncionamento as boolean | undefined,
-    disponivel_pre_inscricao: b.disponivelPreInscricao as boolean | undefined,
-    tipo_restricao_chamada: b.tipoRestricaoChamada as 'data' | 'horario' | undefined,
-    permitir_chamada_retroativa: b.permitirChamadaRetroativa as boolean | undefined,
-    tolerancia_inicio_minutos: b.toleranciaInicioMinutos as number | null | undefined,
-    tolerancia_fim_minutos: b.toleranciaFimMinutos as number | null | undefined,
-    dias_limite_retroativo: b.diasLimiteRetroativo as number | null | undefined,
-    exibir_card_aguardando_turma: b.exibirCardAguardandoTurma as boolean | undefined,
+    ...toNucleoUpdateRow(b),
+    identificacao: String(b.identificacao ?? ''),
   } as any;
 }
 
@@ -1914,6 +2152,9 @@ export const atividadesApi = {
     const sb = createClient();
     const { error } = await sb.from('atividades').update({ deleted_at: new Date().toISOString() }).eq('id', id);
     if (error) throw error;
+  },
+  async listOpcoes(): Promise<{ id: string; nome: string }[]> {
+    return fetchOpcoesTabela('atividades');
   },
 };
 

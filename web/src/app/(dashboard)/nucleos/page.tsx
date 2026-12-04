@@ -1,11 +1,10 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useMemo } from "react";
 import {
   Building2,
   MapPin,
   Download,
-  Trash2,
   Check,
   Power,
   Search,
@@ -15,12 +14,11 @@ import {
   RotateCcw,
   BarChart3,
   X,
+  AlertCircle,
 } from "lucide-react";
 import { useToast } from "@/components/providers/ToastProvider";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
-  Badge,
   Button,
   Card,
   Field,
@@ -44,18 +42,12 @@ import {
   regioesApi,
   type Paginated,
   type NucleoApi,
-  type OrganizacaoApi,
-  type ObjetoApi,
-  type AtividadeApi,
-  type RegiaoApi,
   type NucleosResumoResultado,
 } from "@/lib/api/services";
 import { formatarData } from "@/lib/utils";
-
 import { useLocationFilter } from "@/components/providers/LocationFilterProvider";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { coordenadoresApi } from "@/lib/api/coordenadores";
-import { useMemo } from "react";
 
 const PER_PAGE = 15;
 const EMPTY = {
@@ -66,17 +58,33 @@ const EMPTY = {
   cidade: "",
   atividadeId: "",
   emFuncionamento: "",
-  disponivelPreInscricao: "",
 };
 
+type FiltrosNucleo = typeof EMPTY;
+
+function escaparCelulaCsv(valor: unknown): string {
+  const texto = String(valor ?? "").replace(/\r?\n/g, " ");
+  const seguro = /^[=+\-@\t\r]/.test(texto) ? `'${texto}` : texto;
+  return `"${seguro.replace(/"/g, '""')}"`;
+}
+
 export default function NucleosPage() {
-  const router = useRouter();
   const { toast } = useToast();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const isCoordenador = Boolean((user as any)?.isCoordenador);
-  const { estado, cidade, organizacaoId, nucleoId } = useLocationFilter();
+  const canManage = Boolean(!authLoading && user && !isCoordenador);
+
+  const {
+    objetoId: locObjetoId,
+    estado: locEstado,
+    cidade: locCidade,
+    organizacaoId: locOrganizacaoId,
+    nucleoId: locNucleoId,
+  } = useLocationFilter();
   const { t } = useDicionario();
-  const [filtros, setFiltros] = useState(EMPTY);
+
+  const [filtros, setFiltros] = useState<FiltrosNucleo>(EMPTY);
+  const [ativos, setAtivos] = useState<FiltrosNucleo>(EMPTY);
   const [pagina, setPagina] = useState(1);
   const [viewMode, setViewMode] = useState<ViewMode>("cards");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -85,59 +93,158 @@ export default function NucleosPage() {
   const [mostrarResumo, setMostrarResumo] = useState(false);
   const [nucleoSelecionadoResumo, setNucleoSelecionadoResumo] = useState<string | null>(null);
 
-  const { data: resumoMetasData, loading: loadingResumoMetas } = useQuery<NucleosResumoResultado>(
-    () => nucleosApi.resumoMetas(),
-    []
+  useEffect(() => {
+    const mudou = (Object.keys(EMPTY) as Array<keyof FiltrosNucleo>).some(
+      (k) => filtros[k] !== ativos[k],
+    );
+    if (!mudou) return;
+    const timer = setTimeout(() => {
+      setPagina(1);
+      setAtivos(filtros);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [filtros, ativos]);
+
+  const {
+    data: resumoMetasData,
+    loading: loadingResumoMetas,
+    error: resumoMetasError,
+    refetch: refetchResumoMetas,
+  } = useQuery<NucleosResumoResultado | null>(
+    () => (mostrarResumo ? nucleosApi.resumoMetas() : Promise.resolve(null)),
+    [mostrarResumo],
   );
 
-  const { data: meusNucleos, loading: loadingMeusNucleos } = useQuery<NucleoApi[]>(
-    () => isCoordenador ? coordenadoresApi.getMeusNucleos() : Promise.resolve([] as NucleoApi[]),
-    [isCoordenador],
+  const {
+    data: meusNucleos,
+    loading: loadingMeusNucleos,
+    error: meusNucleosError,
+  } = useQuery<NucleoApi[]>(
+    () => (!authLoading && isCoordenador ? coordenadoresApi.getMeusNucleos() : Promise.resolve([])),
+    [authLoading, isCoordenador],
   );
-  const semNucleos = isCoordenador && meusNucleos != null && meusNucleos.length === 0;
   const meusNucleosIds = useMemo(() => (meusNucleos ?? []).map((n) => n.id), [meusNucleos]);
+  const semNucleos = Boolean(!authLoading && isCoordenador && !loadingMeusNucleos && meusNucleosIds.length === 0);
 
   const nucleosExibidosResumo = useMemo(() => {
     const list = [...(resumoMetasData?.nucleos || [])];
-    const filtered = isCoordenador && meusNucleosIds.length > 0
-      ? list.filter((n) => meusNucleosIds.includes(n.id))
-      : list;
+    const filtered = isCoordenador ? list.filter((n) => meusNucleosIds.includes(n.id)) : list;
     return filtered.sort((a, b) => b.totalBanco - a.totalBanco);
   }, [resumoMetasData, isCoordenador, meusNucleosIds]);
 
-
-  const { data: objetosRes } = useQuery<Paginated<ObjetoApi>>(() => objetosApi.list({ limit: 100 }), []);
-  const { data: organizacoesRes } = useQuery<Paginated<OrganizacaoApi>>(() => organizacoesApi.list({ limit: 100 }), []);
-  const { data: atividadesRes } = useQuery<Paginated<AtividadeApi>>(() => atividadesApi.list({ limit: 100 }), []);
-  const { data: regioesRes } = useQuery<Paginated<RegiaoApi>>(() => regioesApi.list({ limit: 100 }), []);
-
-  const objetos = objetosRes?.data ?? [];
-  const organizacoes = organizacoesRes?.data ?? [];
-  const atividades = atividadesRes?.data ?? [];
-  const regioes = regioesRes?.data ?? [];
-
-  const { data: pageData, loading, refetch } = useQuery<Paginated<NucleoApi>>(
-    () => {
-      if (isCoordenador) {
-        if (meusNucleosIds.length === 1) {
-          return nucleosApi.list({ ...filtros, nucleoId: meusNucleosIds[0], page: pagina, limit: PER_PAGE });
-        }
-        if (semNucleos) {
-          return Promise.resolve({ data: [] as NucleoApi[], total: 0, page: 1, limit: PER_PAGE });
-        }
-      }
-      return nucleosApi.list({ ...filtros, page: pagina, limit: PER_PAGE });
-    },
-    [filtros, pagina, isCoordenador, meusNucleosIds, semNucleos],
+  const { data: objetosOpcoes, error: objetosErr } = useQuery<{ id: string; nome: string }[]>(
+    () => objetosApi.listOpcoes(),
+    [],
+  );
+  const { data: organizacoesOpcoes, error: orgsErr } = useQuery<{ id: string; nome: string }[]>(
+    () => organizacoesApi.listOpcoes(),
+    [],
+  );
+  const { data: atividadesOpcoes, error: atividadesErr } = useQuery<{ id: string; nome: string }[]>(
+    () => atividadesApi.listOpcoes(),
+    [],
+  );
+  const { data: regioesOpcoes, error: regioesErr } = useQuery<{ id: string; nome: string }[]>(
+    () => regioesApi.listOpcoes(),
+    [],
   );
 
+  const objetos = objetosOpcoes ?? [];
+  const organizacoes = organizacoesOpcoes ?? [];
+  const atividades = atividadesOpcoes ?? [];
+  const regioes = regioesOpcoes ?? [];
+
+  const filtrosQuery = useMemo(() => {
+    const objetoEfetivo =
+      ativos.objetoId && locObjetoId !== "Todos" && ativos.objetoId !== locObjetoId
+        ? "__conflito__"
+        : ativos.objetoId || (locObjetoId !== "Todos" ? locObjetoId : undefined);
+
+    const orgEfetiva =
+      ativos.organizacaoId &&
+      locOrganizacaoId !== "Todas" &&
+      ativos.organizacaoId !== locOrganizacaoId
+        ? "__conflito__"
+        : ativos.organizacaoId || (locOrganizacaoId !== "Todas" ? locOrganizacaoId : undefined);
+
+    let nucleosPermitidos: string[] | undefined = isCoordenador ? meusNucleosIds : undefined;
+    const restringirId = (id: string | null | undefined) => {
+      if (!id) return;
+      if (nucleosPermitidos) {
+        nucleosPermitidos = nucleosPermitidos.includes(id) ? [id] : [];
+      } else {
+        nucleosPermitidos = [id];
+      }
+    };
+
+    if (locNucleoId !== "Todos") restringirId(locNucleoId);
+    if (nucleoSelecionadoResumo) restringirId(nucleoSelecionadoResumo);
+
+    return {
+      conflito: objetoEfetivo === "__conflito__" || orgEfetiva === "__conflito__",
+      busca: ativos.busca.trim() || undefined,
+      objetoId: objetoEfetivo === "__conflito__" ? undefined : objetoEfetivo,
+      organizacaoId: orgEfetiva === "__conflito__" ? undefined : orgEfetiva,
+      regiaoId: ativos.regiaoId || undefined,
+      estado: locEstado !== "Todos" ? locEstado : undefined,
+      cidadeExata: locCidade !== "Todas" ? locCidade : undefined,
+      cidade: ativos.cidade.trim() || undefined,
+      atividadeId: ativos.atividadeId || undefined,
+      emFuncionamento: ativos.emFuncionamento || undefined,
+      nucleoIds: nucleosPermitidos,
+    };
+  }, [
+    ativos,
+    locObjetoId,
+    locOrganizacaoId,
+    locEstado,
+    locCidade,
+    locNucleoId,
+    isCoordenador,
+    meusNucleosIds,
+    nucleoSelecionadoResumo,
+  ]);
+
+  const {
+    data: pageData,
+    loading,
+    error: pageError,
+    refetch,
+  } = useQuery<Paginated<NucleoApi>>(
+    () => {
+      if (authLoading || (isCoordenador && loadingMeusNucleos)) {
+        return Promise.resolve({ data: [], total: 0, page: pagina, limit: PER_PAGE });
+      }
+      if (filtrosQuery.conflito || semNucleos) {
+        return Promise.resolve({ data: [], total: 0, page: 1, limit: PER_PAGE });
+      }
+      const { conflito: _conflito, ...params } = filtrosQuery;
+      return nucleosApi.list({ ...params, page: pagina, limit: PER_PAGE });
+    },
+    [authLoading, isCoordenador, loadingMeusNucleos, filtrosQuery, semNucleos, pagina],
+  );
+
+  const carregando = authLoading || (isCoordenador && loadingMeusNucleos) || loading;
+  const resultado = pageData?.data ?? [];
+  const total = pageData?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / PER_PAGE));
+  const erroPrincipal = pageError || meusNucleosError;
+  const erroFiltros = objetosErr || orgsErr || atividadesErr || regioesErr;
+
+  useEffect(() => {
+    setSelectedIds((prev) => prev.filter((id) => resultado.some((n) => n.id === id)));
+  }, [resultado]);
+
   async function alternarFuncionamentoLote(status: boolean) {
-    if (selectedIds.length === 0) return;
+    if (!canManage || selectedIds.length === 0) return;
     setProcessando(true);
     try {
       await Promise.all(selectedIds.map((id) => nucleosApi.update(id, { emFuncionamento: status })));
-      toast.success(`${selectedIds.length} núcleo(s) ${status ? "ativado(s)" : "desativado(s)"} com sucesso`);
+      toast.success(
+        `${selectedIds.length} núcleo(s) ${status ? "ativado(s)" : "desativado(s)"} com sucesso`,
+      );
       refetch();
+      if (mostrarResumo) refetchResumoMetas();
       setSelectedIds([]);
     } catch (err: any) {
       toast.error("Erro ao alterar funcionamento: " + (err?.message || "Erro desconhecido"));
@@ -146,54 +253,78 @@ export default function NucleosPage() {
     }
   }
 
-  const rawResultado = pageData?.data ?? [];
+  function exportarSelecionadosCsv() {
+    const selecionados = resultado.filter((n) => selectedIds.includes(n.id));
+    if (selecionados.length === 0) return;
 
-  const resultado = useMemo(() => {
-    return rawResultado.filter((n) => {
-      if (isCoordenador && !meusNucleosIds.includes(n.id)) {
-        return false;
-      }
-      let estadoUf = (n as any).estado as string | undefined;
-      const cidadeNome = n.cidade || "Não informada";
-      if (!estadoUf) {
-        if (n.cidade?.toLowerCase() === "palmas") estadoUf = "TO";
-        else if (n.cidade?.toLowerCase() === "recife") estadoUf = "PE";
-        else estadoUf = "Não informado";
-      }
-      const bateEstado = estado === "Todos" || estadoUf === estado;
-      const bateCidade = cidade === "Todas" || cidadeNome === cidade;
-      const bateOrg = organizacaoId === "Todas" || n.organizacaoId === organizacaoId;
-      const bateNucleo = nucleoId === "Todos" || n.id === nucleoId;
-      return bateEstado && bateCidade && bateOrg && bateNucleo;
-    });
-  }, [rawResultado, estado, cidade, organizacaoId, nucleoId, isCoordenador, meusNucleosIds]);
-  const total = pageData?.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(total / PER_PAGE));
+    const headers = [
+      "ID",
+      "Identificacao",
+      "Nome do Local",
+      "Regiao",
+      "Bairro",
+      "Cidade",
+      "UF",
+      "Organizacao",
+      "Status",
+      "Data de Inicio",
+    ];
+    const rows = selecionados.map((n) => [
+      escaparCelulaCsv(n.id),
+      escaparCelulaCsv(n.identificacao),
+      escaparCelulaCsv(n.nomeLocal || ""),
+      escaparCelulaCsv(n.regiaoNome || n.regiao || ""),
+      escaparCelulaCsv(n.bairro || ""),
+      escaparCelulaCsv(n.cidade || ""),
+      escaparCelulaCsv(n.estado || ""),
+      escaparCelulaCsv(n.organizacao?.nome || ""),
+      escaparCelulaCsv(n.emFuncionamento ? "Em funcionamento" : "Encerrado"),
+      escaparCelulaCsv(n.dataInicio ? formatarData(n.dataInicio) : ""),
+    ]);
 
-  const limpar = useCallback(() => { setFiltros(EMPTY); setPagina(1); }, []);
+    const csv = "\uFEFF" + [headers.join(";"), ...rows.map((r) => r.join(";"))].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `nucleos_selecionados_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    toast.success(`${selecionados.length} núcleo(s) exportado(s) em CSV.`);
+  }
 
-  function setCampo(chave: keyof typeof EMPTY, valor: string) {
+  const aplicar = useCallback(() => {
+    setPagina(1);
+    setAtivos(filtros);
+  }, [filtros]);
+
+  const limpar = useCallback(() => {
+    setFiltros(EMPTY);
+    setAtivos(EMPTY);
+    setNucleoSelecionadoResumo(null);
+    setPagina(1);
+  }, []);
+
+  function setCampo(chave: keyof FiltrosNucleo, valor: string) {
     setPagina(1);
     setFiltros((f) => ({ ...f, [chave]: valor }));
   }
 
   const qtdFiltrosAvancados = useMemo(() => {
-    return [
-      filtros.organizacaoId,
-      filtros.regiaoId,
-      filtros.cidade,
-      filtros.atividadeId,
-    ].filter(Boolean).length;
+    return [filtros.organizacaoId, filtros.regiaoId, filtros.cidade, filtros.atividadeId].filter(
+      Boolean,
+    ).length;
   }, [filtros.organizacaoId, filtros.regiaoId, filtros.cidade, filtros.atividadeId]);
 
   const temAlgumFiltro = useMemo(() => {
     return Boolean(
       filtros.busca ||
-      filtros.objetoId ||
-      filtros.emFuncionamento ||
-      qtdFiltrosAvancados > 0
+        filtros.objetoId ||
+        filtros.emFuncionamento ||
+        nucleoSelecionadoResumo ||
+        qtdFiltrosAvancados > 0,
     );
-  }, [filtros.busca, filtros.objetoId, filtros.emFuncionamento, qtdFiltrosAvancados]);
+  }, [filtros.busca, filtros.objetoId, filtros.emFuncionamento, nucleoSelecionadoResumo, qtdFiltrosAvancados]);
 
   const toggleSelectAll = () => {
     if (selectedIds.length === resultado.length && resultado.length > 0) {
@@ -204,9 +335,7 @@ export default function NucleosPage() {
   };
 
   const toggleSelectOne = (id: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]
-    );
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]));
   };
 
   const allSelected = resultado.length > 0 && selectedIds.length === resultado.length;
@@ -231,32 +360,37 @@ export default function NucleosPage() {
               <BarChart3 className="w-5 h-5 shrink-0" />
               <span>{mostrarResumo ? "Ocultar Resumo" : "RESUMO"}</span>
             </button>
-            <LinkButton href="/grade-semanal" variant="outline">Ver Grade Semanal</LinkButton>
-            {!isCoordenador && (
-              <LinkButton href="/nucleos/novo">{`Novo ${t("local", "Núcleo").toLowerCase()}`}</LinkButton>
+            <LinkButton href="/grade-semanal" variant="outline">
+              Ver Grade Semanal
+            </LinkButton>
+            {canManage && (
+              <LinkButton href="/nucleos/novo">
+                {`Novo ${t("local", "Núcleo").toLowerCase()}`}
+              </LinkButton>
             )}
           </div>
         }
       />
 
-      {/* Grade de Resumo dos Núcleos (Metas no Banco Real) */}
       {mostrarResumo && (
         <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 sm:p-6 shadow-sm space-y-5 animate-in fade-in duration-200">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-zinc-100 dark:border-zinc-800">
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <div className="p-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400">
                   <BarChart3 className="w-5 h-5" />
                 </div>
                 <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-100">
-                  Resumo de Beneficiários por Núcleo (Banco Real)
+                  Resumo de Beneficiários por {t("local", "Núcleo")}
                 </h2>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                  Meta: 100 / núcleo
-                </span>
+                {resumoMetasData && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                    Meta total: {resumoMetasData.totalMeta} alunos
+                  </span>
+                )}
               </div>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-                Alocação real de alunos ativos por núcleo. Clique em um cartão para filtrar a listagem abaixo.
+                Alocação real de alunos ativos por unidade. Clique em um cartão para filtrar a listagem abaixo.
               </p>
             </div>
 
@@ -264,7 +398,10 @@ export default function NucleosPage() {
               {resumoMetasData && (
                 <div className="flex items-center gap-2 text-xs flex-wrap">
                   <span className="px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 font-bold border border-sky-200/80 dark:border-sky-800/60 shadow-xs">
-                    Total no Banco: <strong className="text-sky-900 dark:text-sky-100 font-extrabold">{resumoMetasData.totalAlunos}</strong>
+                    Total no Banco:{" "}
+                    <strong className="text-sky-900 dark:text-sky-100 font-extrabold">
+                      {resumoMetasData.totalAlunos}
+                    </strong>
                   </span>
                 </div>
               )}
@@ -273,7 +410,7 @@ export default function NucleosPage() {
                   type="button"
                   onClick={() => {
                     setNucleoSelecionadoResumo(null);
-                    setCampo("busca", "");
+                    setPagina(1);
                   }}
                   className="text-xs font-bold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
                 >
@@ -291,7 +428,14 @@ export default function NucleosPage() {
             </div>
           </div>
 
-          {loadingResumoMetas ? (
+          {resumoMetasError ? (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
+              <span>Erro ao carregar métricas: {resumoMetasError}</span>
+              <Button type="button" size="sm" variant="outline" onClick={refetchResumoMetas}>
+                Tentar novamente
+              </Button>
+            </div>
+          ) : loadingResumoMetas ? (
             <div className="py-12 flex flex-col items-center justify-center gap-2 text-zinc-400">
               <div className="w-6 h-6 border-2 border-sky-500 border-t-transparent rounded-full animate-spin" />
               <span className="text-xs">Carregando métricas dos núcleos...</span>
@@ -306,56 +450,60 @@ export default function NucleosPage() {
                   <div
                     key={n.id}
                     onClick={() => {
-                      if (selecionado) {
-                        setNucleoSelecionadoResumo(null);
-                        setCampo("busca", "");
-                      } else {
-                        setNucleoSelecionadoResumo(n.id);
-                        setCampo("busca", n.nome);
-                      }
+                      setNucleoSelecionadoResumo(selecionado ? null : n.id);
+                      setPagina(1);
                     }}
                     className={`p-3.5 rounded-xl text-left transition-all cursor-pointer ${
                       selecionado
                         ? "border-2 border-sky-600 dark:border-sky-500 bg-sky-50/60 dark:bg-sky-950/30 shadow-sm ring-2 ring-sky-500/20"
                         : isZerado
-                        ? "border-2 border-red-500/70 dark:border-red-600/70 bg-red-50/30 dark:bg-red-950/20 hover:border-red-600 hover:bg-red-50/50"
-                        : "border border-zinc-200/90 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 bg-zinc-50/50 dark:bg-zinc-800/40 hover:bg-zinc-50 dark:hover:bg-zinc-800/60"
+                          ? "border-2 border-red-500/70 dark:border-red-600/70 bg-red-50/30 dark:bg-red-950/20 hover:border-red-600 hover:bg-red-50/50"
+                          : "border border-zinc-200/90 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 bg-zinc-50/50 dark:bg-zinc-800/40 hover:bg-zinc-50 dark:hover:bg-zinc-800/60"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1 mb-1.5">
-                      <span className="font-bold text-xs text-zinc-900 dark:text-zinc-100 truncate" title={n.nome}>
+                      <span
+                        className="font-bold text-xs text-zinc-900 dark:text-zinc-100 truncate"
+                        title={n.nome}
+                      >
                         {n.nome}
                       </span>
                       <span
-                        className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
+                        className={`text-[10px] font-black px-1.5 py-0.5 rounded shrink-0 ${
                           n.percentual >= 100
                             ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
                             : n.totalBanco > 0
-                            ? "bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300"
-                            : "bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300 border border-red-300 dark:border-red-800"
+                              ? "bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300"
+                              : "bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300 border border-red-300 dark:border-red-800"
                         }`}
                       >
-                        {n.totalBanco}/100
+                        {n.totalBanco}/{n.meta}
                       </span>
                     </div>
 
-                    {/* Barra de progresso */}
                     <div className="w-full bg-zinc-200 dark:bg-zinc-700 h-2 rounded-full overflow-hidden mb-2">
                       <div
                         className={`h-full transition-all duration-500 ${
                           n.percentual >= 100
                             ? "bg-emerald-500"
                             : n.totalBanco > 0
-                            ? "bg-sky-500"
-                            : "bg-zinc-300 dark:bg-zinc-600"
+                              ? "bg-sky-500"
+                              : "bg-zinc-300 dark:bg-zinc-600"
                         }`}
                         style={{ width: `${n.percentual}%` }}
                       />
                     </div>
 
                     <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
-                      <span>Banco: <strong className="text-zinc-800 dark:text-zinc-200 font-semibold">{n.totalBanco}</strong></span>
-                      <span className="font-semibold text-zinc-700 dark:text-zinc-300">{n.percentual}%</span>
+                      <span>
+                        Banco:{" "}
+                        <strong className="text-zinc-800 dark:text-zinc-200 font-semibold">
+                          {n.totalBanco}
+                        </strong>
+                      </span>
+                      <span className="font-semibold text-zinc-700 dark:text-zinc-300">
+                        {n.percentual}%
+                      </span>
                     </div>
                   </div>
                 );
@@ -365,27 +513,27 @@ export default function NucleosPage() {
         </section>
       )}
 
-      {/* Barra de Filtros Ágil (Opção C) */}
+      {/* Barra de Filtros */}
       <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 shadow-sm space-y-3 transition-all">
-        {/* Linha Principal Compacta */}
         <div className="flex flex-col lg:flex-row lg:items-center gap-3">
-          {/* Busca Textual com Ícone */}
           <div className="relative flex-1 min-w-[220px]">
             <Input
-              placeholder={`Buscar por nome ou identificação do ${t("local", "Núcleo").toLowerCase()}...`}
+              placeholder={`Buscar por identificação ou nome do local...`}
               value={filtros.busca}
               onChange={(e) => setCampo("busca", e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  aplicar();
+                }
+              }}
               className="pl-10"
             />
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
           </div>
 
-          {/* Select de Objeto (Parceria) */}
           <div className="w-full lg:w-72">
-            <Select
-              value={filtros.objetoId}
-              onChange={(e) => setCampo("objetoId", e.target.value)}
-            >
+            <Select value={filtros.objetoId} onChange={(e) => setCampo("objetoId", e.target.value)}>
               <option value="">Todos os {t("objeto", "Objeto", true).toLowerCase()}</option>
               {objetos.map((ob) => (
                 <option key={ob.id} value={ob.id}>
@@ -395,12 +543,11 @@ export default function NucleosPage() {
             </Select>
           </div>
 
-          {/* Chips de Status Rápido */}
           <div className="inline-flex items-center bg-zinc-100 dark:bg-zinc-800 p-1 rounded-xl border border-zinc-200/80 dark:border-zinc-700 shrink-0 self-start lg:self-auto">
             <button
               type="button"
               onClick={() => setCampo("emFuncionamento", "")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
                 filtros.emFuncionamento === ""
                   ? "bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs"
                   : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
@@ -411,7 +558,7 @@ export default function NucleosPage() {
             <button
               type="button"
               onClick={() => setCampo("emFuncionamento", "true")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
                 filtros.emFuncionamento === "true"
                   ? "bg-emerald-600 text-white shadow-xs"
                   : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
@@ -422,7 +569,7 @@ export default function NucleosPage() {
             <button
               type="button"
               onClick={() => setCampo("emFuncionamento", "false")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
                 filtros.emFuncionamento === "false"
                   ? "bg-zinc-700 text-white shadow-xs"
                   : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
@@ -432,12 +579,11 @@ export default function NucleosPage() {
             </button>
           </div>
 
-          {/* Ações da Barra: Botão Mais Filtros e Limpar */}
           <div className="flex items-center gap-2 shrink-0 self-end lg:self-auto">
             <button
               type="button"
               onClick={() => setMostrarFiltrosAvancados((prev) => !prev)}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl border transition-all ${
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl border transition-all cursor-pointer ${
                 mostrarFiltrosAvancados || qtdFiltrosAvancados > 0
                   ? "border-sky-300 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:border-sky-800 dark:text-sky-300"
                   : "border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-700"
@@ -473,7 +619,6 @@ export default function NucleosPage() {
           </div>
         </div>
 
-        {/* Gaveta de Filtros Secundários / Avançados */}
         {mostrarFiltrosAvancados && (
           <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 animate-in fade-in duration-150">
             <Field label={t("organizacao", "Organização Executora")}>
@@ -509,6 +654,12 @@ export default function NucleosPage() {
                 placeholder="Filtrar por cidade..."
                 value={filtros.cidade}
                 onChange={(e) => setCampo("cidade", e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    aplicar();
+                  }
+                }}
               />
             </Field>
 
@@ -529,15 +680,35 @@ export default function NucleosPage() {
         )}
       </div>
 
+      {erroFiltros && (
+        <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>Aviso ao carregar opções de filtro: {erroFiltros}</span>
+        </div>
+      )}
+
       <Card>
-        {loading && <div className="px-5 py-8 text-center text-sm text-zinc-400">Carregando núcleos…</div>}
-        {!loading && (
+        {carregando ? (
+          <div className="px-5 py-8 text-center text-sm text-zinc-400">Carregando núcleos…</div>
+        ) : erroPrincipal ? (
+          <div className="flex flex-col items-center gap-3 px-5 py-8 text-center">
+            <AlertCircle className="h-6 w-6 text-red-500" />
+            <p className="text-sm text-red-600 font-medium">
+              Não foi possível carregar os núcleos: {erroPrincipal}
+            </p>
+            <Button type="button" size="sm" variant="outline" onClick={refetch}>
+              Tentar novamente
+            </Button>
+          </div>
+        ) : (
           <>
             {viewMode === "cards" ? (
               <div className="p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {resultado.length === 0 ? (
                   <div className="col-span-full px-5 py-8 text-center text-sm text-zinc-400">
-                    Nenhum {t("local", "Núcleo").toLowerCase()} encontrado para os filtros selecionados.
+                    {semNucleos
+                      ? "Nenhum núcleo vinculado ao seu perfil de coordenador."
+                      : `Nenhum ${t("local", "Núcleo").toLowerCase()} encontrado para os filtros selecionados.`}
                   </div>
                 ) : (
                   resultado.map((nucleo) => {
@@ -545,17 +716,14 @@ export default function NucleosPage() {
                     return (
                       <div
                         key={nucleo.id}
-                        onClick={() => router.push(`/nucleos/${nucleo.id}/editar`)}
-                        className={`group relative rounded-2xl border transition-all flex flex-col justify-between min-h-[180px] gap-3 p-4 pb-3.5 cursor-pointer ${
+                        className={`group relative rounded-2xl border transition-all flex flex-col justify-between min-h-[190px] gap-3 p-4 pb-3.5 ${
                           isSelected
                             ? "border-sky-500 bg-sky-50/30 ring-2 ring-sky-500/20 shadow-xs"
                             : "border-zinc-200 bg-white hover:border-zinc-300 hover:shadow-xs"
                         }`}
                       >
-                        {/* Checkbox em Cunha Perfeita no Vértice Superior Esquerdo (Apenas Admin) */}
-                        {!isCoordenador && (
+                        {canManage && (
                           <label
-                            onClick={(e) => e.stopPropagation()}
                             className={`absolute -top-px -left-px z-10 flex h-8 w-9 items-center justify-center rounded-tl-2xl rounded-br-xl border-r border-b transition-all cursor-pointer ${
                               isSelected
                                 ? "bg-sky-600 border-sky-600 text-white shadow-2xs"
@@ -569,23 +737,31 @@ export default function NucleosPage() {
                               onChange={() => toggleSelectOne(nucleo.id)}
                               className="sr-only"
                             />
-                            <Check className={`h-4 w-4 stroke-[3] transition-transform ${isSelected ? "scale-100 text-white" : "scale-85 text-zinc-400 opacity-60 group-hover:opacity-100"}`} />
+                            <Check
+                              className={`h-4 w-4 stroke-[3] transition-transform ${
+                                isSelected
+                                  ? "scale-100 text-white"
+                                  : "scale-85 text-zinc-400 opacity-60 group-hover:opacity-100"
+                              }`}
+                            />
                           </label>
                         )}
 
-                        {/* Topo: Status badge alinhado à direita (sem colisão com o checkbox) */}
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          className="flex items-center justify-end min-h-[26px]"
-                        >
-                          <StatusNucleoBadge nucleoId={nucleo.id} emFuncionamento={nucleo.emFuncionamento} />
+                        <div className="flex items-center justify-end min-h-[26px]">
+                          <StatusNucleoBadge
+                            nucleoId={nucleo.id}
+                            emFuncionamento={nucleo.emFuncionamento}
+                            readOnly={!canManage}
+                            onStatusChange={() => {
+                              refetch();
+                              if (mostrarResumo) refetchResumoMetas();
+                            }}
+                          />
                         </div>
 
-                        {/* Título e Subtítulo com Região Integrada */}
                         <div className="flex flex-col gap-1 -mt-1">
                           <Link
-                            href={`/nucleos/${nucleo.id}/editar`}
-                            onClick={(e) => e.stopPropagation()}
+                            href={`/nucleos/${nucleo.id}`}
                             className="font-bold text-zinc-900 text-sm leading-snug hover:text-sky-600 transition-colors line-clamp-1"
                             title={nucleo.identificacao}
                           >
@@ -606,26 +782,36 @@ export default function NucleosPage() {
                           </div>
                         </div>
 
-                        {/* Localização */}
                         <div className="flex items-center gap-1.5 text-xs text-zinc-600 border-t border-zinc-100 pt-2.5">
                           <MapPin className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
-                          <span className="truncate">{[nucleo.bairro, nucleo.cidade].filter(Boolean).join(" · ") || "—"}</span>
+                          <span className="truncate">
+                            {[nucleo.bairro, nucleo.cidade].filter(Boolean).join(" · ") || "—"}
+                          </span>
                         </div>
 
-                        {/* Rodapé: Organização e Ações (Sem botão Acessar redundante) */}
-                        <div className="flex items-center justify-between text-xs text-zinc-500 border-t border-zinc-100/60 pt-2.5 mt-auto shrink-0">
-                          <span className="truncate max-w-[75%] font-medium text-zinc-600" title={nucleo.organizacao?.nome || ""}>
+                        <div className="flex items-center justify-between gap-2 text-xs text-zinc-500 border-t border-zinc-100/60 pt-2.5 mt-auto shrink-0">
+                          <span
+                            className="truncate font-medium text-zinc-600"
+                            title={nucleo.organizacao?.nome || ""}
+                          >
                             {nucleo.organizacao?.nome || "—"}
                           </span>
-                          {!isCoordenador && (
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <Link
-                              href={`/nucleos/${nucleo.id}/editar`}
-                              onClick={(e) => e.stopPropagation()}
-                              className="text-xs font-semibold text-zinc-600 hover:text-sky-600 transition-colors py-0.5 px-1.5 rounded-md hover:bg-zinc-50"
+                              href={`/nucleos/${nucleo.id}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 transition-colors shadow-2xs"
                             >
-                              Editar
+                              Detalhes
                             </Link>
-                          )}
+                            {canManage && (
+                              <Link
+                                href={`/nucleos/${nucleo.id}/editar`}
+                                className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-700 hover:bg-sky-100 transition-colors shadow-2xs"
+                              >
+                                Editar
+                              </Link>
+                            )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -637,7 +823,7 @@ export default function NucleosPage() {
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b border-zinc-200 text-left text-xs font-medium uppercase tracking-wide text-zinc-500 bg-zinc-50/50">
-                      {!isCoordenador && (
+                      {canManage && (
                         <th className="px-4 py-3 w-10">
                           <input
                             type="checkbox"
@@ -659,16 +845,26 @@ export default function NucleosPage() {
                   <tbody>
                     {resultado.length === 0 ? (
                       <tr>
-                        <td colSpan={isCoordenador ? 7 : 8} className="px-5 py-8 text-center text-sm text-zinc-400">
-                          Nenhum {t("local", "Núcleo").toLowerCase()} encontrado para os filtros selecionados.
+                        <td
+                          colSpan={canManage ? 8 : 7}
+                          className="px-5 py-8 text-center text-sm text-zinc-400"
+                        >
+                          {semNucleos
+                            ? "Nenhum núcleo vinculado ao seu perfil de coordenador."
+                            : `Nenhum ${t("local", "Núcleo").toLowerCase()} encontrado para os filtros selecionados.`}
                         </td>
                       </tr>
                     ) : (
                       resultado.map((nucleo) => {
                         const isSelected = selectedIds.includes(nucleo.id);
                         return (
-                          <tr key={nucleo.id} className={`border-b border-zinc-100 last:border-0 hover:bg-zinc-50 ${isSelected ? "bg-sky-50/30" : ""}`}>
-                            {!isCoordenador && (
+                          <tr
+                            key={nucleo.id}
+                            className={`border-b border-zinc-100 last:border-0 hover:bg-zinc-50 ${
+                              isSelected ? "bg-sky-50/30" : ""
+                            }`}
+                          >
+                            {canManage && (
                               <td className="px-4 py-3">
                                 <input
                                   type="checkbox"
@@ -682,8 +878,15 @@ export default function NucleosPage() {
                               <div className="flex items-center gap-2">
                                 <Building2 className="h-4 w-4 text-zinc-400 shrink-0" />
                                 <div>
-                                  <span className="font-medium text-zinc-900 block">{nucleo.identificacao}</span>
-                                  {nucleo.nomeLocal && <span className="text-xs text-zinc-400">{nucleo.nomeLocal}</span>}
+                                  <Link
+                                    href={`/nucleos/${nucleo.id}`}
+                                    className="font-medium text-zinc-900 hover:text-sky-600 hover:underline block"
+                                  >
+                                    {nucleo.identificacao}
+                                  </Link>
+                                  {nucleo.nomeLocal && (
+                                    <span className="text-xs text-zinc-400">{nucleo.nomeLocal}</span>
+                                  )}
                                 </div>
                               </div>
                             </td>
@@ -700,20 +903,48 @@ export default function NucleosPage() {
                             <td className="px-5 py-3 text-zinc-600">
                               <div className="flex items-center gap-1.5 text-xs text-zinc-600">
                                 <MapPin className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
-                                <span>{[nucleo.bairro, nucleo.cidade].filter(Boolean).join(" · ") || "—"}</span>
+                                <span>
+                                  {[nucleo.bairro, nucleo.cidade].filter(Boolean).join(" · ") || "—"}
+                                </span>
                               </div>
                             </td>
                             <td className="px-5 py-3 text-xs text-zinc-600 font-medium">
                               {nucleo.organizacao?.nome || "—"}
                             </td>
                             <td className="px-5 py-3">
-                              <StatusNucleoBadge nucleoId={nucleo.id} emFuncionamento={nucleo.emFuncionamento} />
+                              <StatusNucleoBadge
+                                nucleoId={nucleo.id}
+                                emFuncionamento={nucleo.emFuncionamento}
+                                readOnly={!canManage}
+                                onStatusChange={() => {
+                                  refetch();
+                                  if (mostrarResumo) refetchResumoMetas();
+                                }}
+                              />
                             </td>
-                            <td className="px-5 py-3 text-zinc-600 text-xs">{formatarData(nucleo.dataInicio)}</td>
+                            <td className="px-5 py-3 text-zinc-600 text-xs">
+                              {formatarData(nucleo.dataInicio)}
+                            </td>
                             <td className="px-5 py-3 text-right">
-                              <Link href={`/nucleos/${nucleo.id}/editar`} className="text-xs font-semibold text-sky-600 hover:underline">
-                                Editar
-                              </Link>
+                              <div className="flex items-center justify-end gap-2">
+                                <Link
+                                  href={`/nucleos/${nucleo.id}`}
+                                  className="text-xs font-semibold text-zinc-700 hover:text-sky-600 hover:underline"
+                                >
+                                  Detalhes
+                                </Link>
+                                {canManage && (
+                                  <>
+                                    <span className="text-zinc-300">|</span>
+                                    <Link
+                                      href={`/nucleos/${nucleo.id}/editar`}
+                                      className="text-xs font-semibold text-sky-600 hover:underline"
+                                    >
+                                      Editar
+                                    </Link>
+                                  </>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -725,10 +956,16 @@ export default function NucleosPage() {
             )}
           </>
         )}
-        <Pagination currentPage={pagina} totalPages={totalPages} totalItems={total} itemsPerPage={PER_PAGE} onPageChange={setPagina} />
+        <Pagination
+          currentPage={pagina}
+          totalPages={totalPages}
+          totalItems={total}
+          itemsPerPage={PER_PAGE}
+          onPageChange={setPagina}
+        />
       </Card>
 
-      {!isCoordenador && (
+      {canManage && (
         <BulkActionsBar
           selectedCount={selectedIds.length}
           totalCount={resultado.length}
@@ -758,15 +995,14 @@ export default function NucleosPage() {
 
           <button
             type="button"
-            onClick={() => alert(`Exportando ${selectedIds.length} núcleo(s)...`)}
+            onClick={exportarSelecionadosCsv}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5" />
-            <span>Exportar</span>
+            <span>Exportar CSV</span>
           </button>
         </BulkActionsBar>
       )}
-
     </div>
   );
 }

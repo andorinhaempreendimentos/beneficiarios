@@ -7,8 +7,9 @@ async function getSupabase() {
   if (typeof window === 'undefined') {
     try {
       const cookieStore = await require('next/headers').cookies();
-      const url = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://qrzszjogxrrjqjkoowoi.supabase.co';
-      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_AoXvaZk10chLPIIwIWIskA_s4z1xCUY';
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      if (!url || !key) throw new Error('Variáveis NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY ausentes.');
       return createServerClient(url, key, {
         cookies: { getAll() { return cookieStore.getAll(); }, setAll() {} },
       });
@@ -63,24 +64,33 @@ export interface VinculoNucleoApi {
 }
 
 function mapNucleo(r: any): NucleoApi {
+  const regiaoObj = r.regioes ? { id: r.regioes.id, nome: r.regioes.nome } : undefined;
   return {
     id: r.id,
     identificacao: r.identificacao,
-    nomeLocal: r.nome_local,
-    endereco: r.endereco,
-    numero: r.numero,
-    bairro: r.bairro,
-    cidade: r.cidade,
-    regiao: r.regiao ?? undefined,
-    estado: r.estado,
-    cep: r.cep,
+    nomeLocal: r.nome_local ?? undefined,
+    endereco: r.endereco ?? undefined,
+    numero: r.numero ?? undefined,
+    bairro: r.bairro ?? undefined,
+    cidade: r.cidade ?? undefined,
+    regiao: r.regioes?.nome ?? r.regiao ?? undefined,
+    regiaoId: r.regiao_id ?? undefined,
+    regiaoNome: r.regioes?.nome ?? r.regiao ?? undefined,
+    regiaoObj,
+    estado: r.estado ?? undefined,
+    cep: r.cep ?? undefined,
     status: r.status,
     organizacaoId: r.organizacao_id,
-    organizacao: r.organizacao,
+    organizacao: r.organizacoes ? {
+      id: r.organizacoes.id,
+      nome: r.organizacoes.nome,
+      objetoId: r.organizacoes.objeto_id ?? undefined,
+    } : r.organizacao,
     createdAt: r.created_at,
     dataInicio: r.data_inicio,
-    emFuncionamento: r.em_funcionamento ?? true,
+    emFuncionamento: r.em_funcionamento !== undefined ? Boolean(r.em_funcionamento) : true,
     disponivelPreInscricao: r.disponivel_pre_inscricao ?? false,
+    atividadeIds: r.nucleo_atividades ? r.nucleo_atividades.map((na: any) => na.atividade_id) : undefined,
     criadoEm: r.created_at,
   } as unknown as NucleoApi;
 }
@@ -159,7 +169,9 @@ export const coordenadoresApi = {
     const supabase = await getSupabase();
     const { data, error } = await db(supabase)
       .from('coordenador_nucleos')
-      .select('nucleo_id, ativo, created_at, nucleo:nucleos(id, identificacao, nome_local, regiao, cidade, estado)')
+      .select(
+        'nucleo_id, ativo, created_at, nucleo:nucleos(id, identificacao, nome_local, regiao, regiao_id, regioes(id, nome), bairro, cidade, estado, organizacao_id, organizacoes(id, nome, objeto_id), data_inicio, em_funcionamento, disponivel_pre_inscricao, created_at, nucleo_atividades(atividade_id))',
+      )
       .eq('coordenador_id', coordenadorId)
       .eq('ativo', true);
     if (error) throw error;
@@ -188,11 +200,12 @@ export const coordenadoresApi = {
     const supabase = await getSupabase();
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return [];
-    const { data: usuario } = await db(supabase)
+    const { data: usuario, error: userErr } = await db(supabase)
       .from('usuarios')
       .select('entidade_id')
       .eq('id', user.id)
       .single();
+    if (userErr && userErr.code !== 'PGRST116') throw userErr;
     if (!usuario?.entidade_id) return [];
     const vinculos = await coordenadoresApi.getNucleos(usuario.entidade_id);
     return vinculos.map((v) => v.nucleo).filter(Boolean) as NucleoApi[];
