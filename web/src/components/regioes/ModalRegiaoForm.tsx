@@ -6,7 +6,6 @@ import {
   regioesApi,
   nucleosApi,
   type RegiaoApi,
-  type ObjetoApi,
   type NucleoApi,
 } from "@/lib/api/services";
 import { X, MapPin, Building2, AlertTriangle, Check, Layers } from "lucide-react";
@@ -17,7 +16,7 @@ interface ModalRegiaoFormProps {
   onClose: () => void;
   onSuccess: () => void;
   regiaoParaEditar?: RegiaoApi | null;
-  objetos: ObjetoApi[];
+  objetos: Array<{ id: string; nome: string }>;
 }
 
 export function ModalRegiaoForm({

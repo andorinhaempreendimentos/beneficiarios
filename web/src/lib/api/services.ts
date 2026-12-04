@@ -1158,6 +1158,16 @@ export const objetosApi = {
 
     return resumo;
   },
+  async listOpcoes(): Promise<{ id: string; nome: string }[]> {
+    const sb = await getSupabase();
+    const { data, error } = await sb
+      .from('objetos')
+      .select('id, nome')
+      .is('deleted_at', null)
+      .order('nome', { ascending: true });
+    if (error) throw error;
+    return (data ?? []).map((o: any) => ({ id: o.id, nome: o.nome }));
+  },
   async get(id: string): Promise<ObjetoApi> {
     const sb = await getSupabase();
     const { data, error } = await sb.from('objetos').select('*, concedentes(*), organizacoes:objetos_organizacao_id_fkey(*), objeto_cargos_previstos(*), objeto_metas(*)').eq('id', id).single();
@@ -1693,7 +1703,12 @@ export const regioesApi = {
       .select('*, objetos(id, nome), nucleos(id, identificacao, deleted_at)', { count: 'exact' })
       .is('deleted_at', null);
 
-    if (p?.busca) q = q.ilike('nome', `%${p.busca}%`);
+    if (p?.busca) {
+      const term = String(p.busca).trim().replace(/[(),%]/g, '');
+      if (term) {
+        q = q.or(`nome.ilike.%${term}%,descricao.ilike.%${term}%`);
+      }
+    }
     if (p?.objetoId) q = q.eq('objeto_id', p.objetoId as string);
 
     const { data, count, error } = await q.order('nome', { ascending: true }).range(from, to);
@@ -1751,9 +1766,10 @@ export const regioesApi = {
     if (error) throw error;
 
     if (body.nucleoIds && body.nucleoIds.length > 0) {
-      await (sb.from('nucleos' as any) as any)
+      const { error: nucErr } = await (sb.from('nucleos' as any) as any)
         .update({ regiao_id: data.id, regiao: data.nome })
         .in('id', body.nucleoIds);
+      if (nucErr) throw nucErr;
     }
 
     return {
@@ -1782,25 +1798,35 @@ export const regioesApi = {
     if (error) throw error;
 
     if (body.nucleoIds !== undefined) {
-      // Desvincula núcleos que estavam nesta região e foram desmarcados
-      if (body.nucleoIds.length > 0) {
-        await (sb.from('nucleos' as any) as any)
-          .update({ regiao_id: null, regiao: null })
-          .eq('regiao_id', id)
-          .not('id', 'in', `(${body.nucleoIds.map((x) => `"${x}"`).join(',')})`);
+      const { data: atuaisData, error: atuaisErr } = await (sb.from('nucleos' as any) as any)
+        .select('id')
+        .eq('regiao_id', id)
+        .is('deleted_at', null);
+      if (atuaisErr) throw atuaisErr;
 
-        await (sb.from('nucleos' as any) as any)
+      const selecionados = new Set(body.nucleoIds);
+      const paraDesvincular = (atuaisData ?? [])
+        .map((n: any) => n.id as string)
+        .filter((nid: string) => !selecionados.has(nid));
+
+      if (paraDesvincular.length > 0) {
+        const { error: desvErr } = await (sb.from('nucleos' as any) as any)
+          .update({ regiao_id: null, regiao: null })
+          .in('id', paraDesvincular);
+        if (desvErr) throw desvErr;
+      }
+
+      if (body.nucleoIds.length > 0) {
+        const { error: vincErr } = await (sb.from('nucleos' as any) as any)
           .update({ regiao_id: id, regiao: data.nome })
           .in('id', body.nucleoIds);
-      } else {
-        await (sb.from('nucleos' as any) as any)
-          .update({ regiao_id: null, regiao: null })
-          .eq('regiao_id', id);
+        if (vincErr) throw vincErr;
       }
     } else if (body.nome !== undefined) {
-      await (sb.from('nucleos' as any) as any)
+      const { error: renameErr } = await (sb.from('nucleos' as any) as any)
         .update({ regiao: data.nome })
         .eq('regiao_id', id);
+      if (renameErr) throw renameErr;
     }
 
     return this.get(id);
@@ -1808,9 +1834,10 @@ export const regioesApi = {
 
   async remove(id: string): Promise<void> {
     const sb = createClient();
-    await (sb.from('nucleos' as any) as any)
+    const { error: unlinkErr } = await (sb.from('nucleos' as any) as any)
       .update({ regiao_id: null, regiao: null })
       .eq('regiao_id', id);
+    if (unlinkErr) throw unlinkErr;
 
     const { error } = await (sb.from('regioes' as any) as any)
       .update({ deleted_at: new Date().toISOString() })

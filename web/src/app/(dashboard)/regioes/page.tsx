@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useEffect } from "react";
+import Link from "next/link";
 import {
   MapPin,
   Building2,
@@ -10,12 +11,12 @@ import {
   FolderKanban,
   Search,
   AlertCircle,
-  ShieldCheck,
   ShieldAlert,
 } from "lucide-react";
 import {
-  Badge,
   Card,
+  FilterBar,
+  Field,
   PageHeader,
   Button,
   Input,
@@ -27,7 +28,6 @@ import {
   regioesApi,
   objetosApi,
   type RegiaoApi,
-  type ObjetoApi,
   type Paginated,
 } from "@/lib/api/services";
 import { useAuth } from "@/components/providers/AuthProvider";
@@ -35,55 +35,75 @@ import { useToast } from "@/components/providers/ToastProvider";
 import { ModalRegiaoForm } from "@/components/regioes/ModalRegiaoForm";
 
 const PER_PAGE = 12;
+const EMPTY_FILTERS = { busca: "", objetoId: "" };
 
 export default function RegioesPage() {
   const { toast } = useToast();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
 
-  // Verificação de autoridade estrita
   const canManage = Boolean(
     user && user.tipo !== "funcionario" && !user.isProfessor && !user.isCoordenador
   );
 
-  const [busca, setBusca] = useState("");
-  const [objetoIdFiltro, setObjetoIdFiltro] = useState("");
+  const [filtros, setFiltros] = useState(EMPTY_FILTERS);
+  const [ativos, setAtivos] = useState(EMPTY_FILTERS);
   const [pagina, setPagina] = useState(1);
 
-  // Estados de modal
   const [modalAberto, setModalAberto] = useState(false);
   const [regiaoParaEditar, setRegiaoParaEditar] = useState<RegiaoApi | null>(null);
 
-  // Exclusão
   const [excluindoId, setExcluindoId] = useState<string | null>(null);
   const [loadingExcluir, setLoadingExcluir] = useState(false);
 
-  // Busca lista de objetos para filtro e criação
-  const { data: objetosRes } = useQuery<Paginated<ObjetoApi>>(
-    () => objetosApi.list({ limit: 100 }),
+  useEffect(() => {
+    if (ativos.busca === filtros.busca && ativos.objetoId === filtros.objetoId) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setPagina(1);
+      setAtivos(filtros);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [filtros, ativos]);
+
+  const {
+    data: objetosOpcoes,
+    error: objetosError,
+    refetch: refetchObjetos,
+  } = useQuery<{ id: string; nome: string }[]>(
+    () => objetosApi.listOpcoes(),
     []
   );
-  const objetos = objetosRes?.data ?? [];
+  const objetos = objetosOpcoes ?? [];
 
-  // Busca lista de regiões
-  const fetchRegioes = useCallback(async () => {
-    return regioesApi.list({
-      busca: busca.trim() || undefined,
-      objetoId: objetoIdFiltro || undefined,
-      page: pagina,
-      limit: PER_PAGE,
-    });
-  }, [busca, objetoIdFiltro, pagina]);
-
-  const { data: regioesRes, loading, refetch } = useQuery<Paginated<RegiaoApi>>(
-    fetchRegioes,
-    [fetchRegioes]
+  const { data: regioesRes, loading, error, refetch } = useQuery<Paginated<RegiaoApi>>(
+    () =>
+      regioesApi.list({
+        busca: ativos.busca.trim() || undefined,
+        objetoId: ativos.objetoId || undefined,
+        page: pagina,
+        limit: PER_PAGE,
+      }),
+    [ativos, pagina]
   );
 
   const regioes = regioesRes?.data ?? [];
   const total = regioesRes?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / PER_PAGE));
+
+  const aplicar = useCallback(() => {
+    setPagina(1);
+    setAtivos(filtros);
+  }, [filtros]);
+
+  const limpar = useCallback(() => {
+    setFiltros(EMPTY_FILTERS);
+    setAtivos(EMPTY_FILTERS);
+    setPagina(1);
+  }, []);
 
   function handleAbrirCriacao() {
-    if (!canManage) {
+    if (authLoading || !canManage) {
       toast.error("Você não possui permissão para criar regiões.");
       return;
     }
@@ -92,7 +112,7 @@ export default function RegioesPage() {
   }
 
   function handleAbrirEdicao(regiao: RegiaoApi) {
-    if (!canManage) {
+    if (authLoading || !canManage) {
       toast.error("Você não possui permissão para editar regiões.");
       return;
     }
@@ -102,7 +122,7 @@ export default function RegioesPage() {
 
   async function handleConfirmarExclusao() {
     if (!excluindoId) return;
-    if (!canManage) {
+    if (authLoading || !canManage) {
       toast.error("Você não possui permissão para excluir regiões.");
       return;
     }
@@ -112,6 +132,7 @@ export default function RegioesPage() {
       await regioesApi.remove(excluindoId);
       toast.success("Região removida com sucesso. Os núcleos associados foram desvinculados.");
       setExcluindoId(null);
+      setPagina(1);
       refetch();
     } catch (err: any) {
       console.error("Erro ao excluir região:", err);
@@ -121,14 +142,15 @@ export default function RegioesPage() {
     }
   }
 
+  const temFiltroAtivo = Boolean(ativos.busca.trim() || ativos.objetoId);
+
   return (
-    <div className="space-y-6">
-      {/* Cabeçalho da Página */}
+    <div className="space-y-6 pb-8">
       <PageHeader
         title="Regiões"
         description="Divisão territorial e agrupamento de núcleos por objeto de fomento."
         actions={
-          canManage ? (
+          !authLoading && canManage ? (
             <Button onClick={handleAbrirCriacao} className="gap-2">
               <Plus className="h-4 w-4" />
               Nova Região
@@ -137,8 +159,7 @@ export default function RegioesPage() {
         }
       />
 
-      {/* Alerta de Autoridade (se usuário não tiver permissão de gestão) */}
-      {!canManage && (
+      {!authLoading && !canManage && (
         <div className="flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50/80 p-4 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
           <ShieldAlert className="h-5 w-5 shrink-0 text-amber-600" />
           <div>
@@ -150,28 +171,27 @@ export default function RegioesPage() {
         </div>
       )}
 
-      {/* Barra de Filtros e Busca */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400" />
-          <Input
-            placeholder="Buscar por nome da região..."
-            value={busca}
-            onChange={(e) => {
-              setBusca(e.target.value);
-              setPagina(1);
-            }}
-            className="pl-9"
-          />
-        </div>
+      <FilterBar
+        onFilter={aplicar}
+        onClear={limpar}
+        gridClassName="grid grid-cols-1 gap-4 sm:grid-cols-12"
+      >
+        <Field label="Buscar por nome ou descrição" className="sm:col-span-7">
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400 pointer-events-none" />
+            <Input
+              placeholder="Nome ou descrição da região..."
+              value={filtros.busca}
+              onChange={(e) => setFiltros((f) => ({ ...f, busca: e.target.value }))}
+              className="pl-9"
+            />
+          </div>
+        </Field>
 
-        <div className="w-full sm:w-64">
+        <Field label="Projeto / Objeto" className="sm:col-span-5">
           <Select
-            value={objetoIdFiltro}
-            onChange={(e) => {
-              setObjetoIdFiltro(e.target.value);
-              setPagina(1);
-            }}
+            value={filtros.objetoId}
+            onChange={(e) => setFiltros((f) => ({ ...f, objetoId: e.target.value }))}
           >
             <option value="">Todos os Projetos / Objetos</option>
             {objetos.map((obj) => (
@@ -180,14 +200,45 @@ export default function RegioesPage() {
               </option>
             ))}
           </Select>
-        </div>
-      </div>
+        </Field>
+      </FilterBar>
 
-      {/* Listagem de Regiões em Cards */}
+      {error && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          <span>Erro ao carregar regiões: {error}</span>
+          <button
+            type="button"
+            onClick={refetch}
+            className="rounded-lg border border-red-300 bg-white px-3 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+          >
+            Tentar novamente
+          </button>
+        </div>
+      )}
+
+      {objetosError && !error && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <span>Não foi possível carregar a lista de projetos para o filtro: {objetosError}</span>
+          <button
+            type="button"
+            onClick={refetchObjetos}
+            className="rounded-lg border border-amber-300 bg-white px-3 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
+          >
+            Recarregar objetos
+          </button>
+        </div>
+      )}
+
       {loading ? (
         <Card>
           <div className="py-16 text-center text-sm text-zinc-500">
             Carregando regiões...
+          </div>
+        </Card>
+      ) : error && regioes.length === 0 ? (
+        <Card>
+          <div className="py-12 text-center text-sm text-red-600">
+            Falha ao carregar a listagem de regiões.
           </div>
         </Card>
       ) : regioes.length === 0 ? (
@@ -198,16 +249,20 @@ export default function RegioesPage() {
               Nenhuma região encontrada
             </h3>
             <p className="mt-1 text-xs text-zinc-500 max-w-sm mx-auto">
-              {busca || objetoIdFiltro
+              {temFiltroAtivo
                 ? "Tente ajustar os filtros de busca para encontrar o que procura."
                 : "Crie a primeira região para começar a organizar os núcleos do projeto."}
             </p>
-            {canManage && !busca && !objetoIdFiltro && (
+            {temFiltroAtivo ? (
+              <Button variant="outline" onClick={limpar} className="mt-4 text-xs">
+                Limpar Filtros
+              </Button>
+            ) : !authLoading && canManage ? (
               <Button onClick={handleAbrirCriacao} className="mt-4 gap-2 text-xs">
                 <Plus className="h-3.5 w-3.5" />
                 Criar Primeira Região
               </Button>
-            )}
+            ) : null}
           </div>
         </Card>
       ) : (
@@ -220,7 +275,6 @@ export default function RegioesPage() {
                   key={regiao.id}
                   className="flex flex-col justify-between rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 shadow-xs hover:border-zinc-300 dark:hover:border-zinc-700 hover:shadow-sm transition-all"
                 >
-                  {/* Cabeçalho do Card: Nome e Quantidade de Núcleos */}
                   <div>
                     <div className="flex items-start justify-between gap-3 mb-3">
                       <div className="flex items-center gap-3 min-w-0">
@@ -232,7 +286,7 @@ export default function RegioesPage() {
                             {regiao.nome}
                           </h3>
                           {regiao.descricao && (
-                            <p className="text-xs text-zinc-500 line-clamp-1 mt-0.5">
+                            <p className="text-xs text-zinc-500 line-clamp-1 mt-0.5" title={regiao.descricao}>
                               {regiao.descricao}
                             </p>
                           )}
@@ -245,7 +299,6 @@ export default function RegioesPage() {
                       </span>
                     </div>
 
-                    {/* Projeto Vinculado */}
                     <div className="mb-4 flex items-center gap-2 rounded-lg bg-zinc-50 dark:bg-zinc-800/60 px-3 py-2 text-xs text-zinc-700 dark:text-zinc-300 border border-zinc-100 dark:border-zinc-800">
                       <FolderKanban className="h-4 w-4 text-zinc-400 shrink-0" />
                       <span className="font-medium text-zinc-500 dark:text-zinc-400">Projeto:</span>
@@ -254,7 +307,6 @@ export default function RegioesPage() {
                       </span>
                     </div>
 
-                    {/* Núcleos Pertencentes */}
                     <div className="space-y-2 mb-4">
                       <div className="flex items-center justify-between text-xs text-zinc-500 font-medium">
                         <span>Núcleos pertencentes</span>
@@ -264,13 +316,14 @@ export default function RegioesPage() {
                       {regiao.nucleos && regiao.nucleos.length > 0 ? (
                         <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
                           {regiao.nucleos.map((n) => (
-                            <span
+                            <Link
                               key={n.id}
-                              className="inline-flex items-center gap-1 rounded-md bg-zinc-100 dark:bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-800 dark:text-zinc-200 border border-zinc-200/60 dark:border-zinc-700/60"
+                              href={`/nucleos/${n.id}`}
+                              className="inline-flex items-center gap-1 rounded-md bg-zinc-100 dark:bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-800 dark:text-zinc-200 border border-zinc-200/60 dark:border-zinc-700/60 hover:border-sky-300 hover:bg-sky-50 hover:text-sky-700 transition-colors"
                             >
                               <Building2 className="h-3 w-3 text-zinc-400" />
                               {n.identificacao}
-                            </span>
+                            </Link>
                           ))}
                         </div>
                       ) : (
@@ -281,9 +334,8 @@ export default function RegioesPage() {
                     </div>
                   </div>
 
-                  {/* Rodapé: Botões de Ação */}
                   <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800/80 flex items-center justify-between gap-2 mt-auto">
-                    {canManage ? (
+                    {!authLoading && canManage ? (
                       <>
                         <Button
                           variant="outline"
@@ -305,7 +357,9 @@ export default function RegioesPage() {
                         </button>
                       </>
                     ) : (
-                      <span className="text-xs text-zinc-400 italic py-1">Somente visualização</span>
+                      <span className="text-xs text-zinc-400 italic py-1">
+                        {authLoading ? "Verificando permissões…" : "Somente visualização"}
+                      </span>
                     )}
                   </div>
                 </div>
@@ -313,11 +367,11 @@ export default function RegioesPage() {
             })}
           </div>
 
-          {total > PER_PAGE && (
-            <div className="pt-2">
+          {total > 0 && (
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900">
               <Pagination
                 currentPage={pagina}
-                totalPages={Math.ceil(total / PER_PAGE)}
+                totalPages={totalPages}
                 totalItems={total}
                 itemsPerPage={PER_PAGE}
                 onPageChange={setPagina}
@@ -327,7 +381,6 @@ export default function RegioesPage() {
         </div>
       )}
 
-      {/* Modal de Formulário (Criação/Edição e Alocação em Lote) */}
       <ModalRegiaoForm
         isOpen={modalAberto}
         onClose={() => setModalAberto(false)}
@@ -336,7 +389,6 @@ export default function RegioesPage() {
         objetos={objetos}
       />
 
-      {/* Modal de Confirmação de Exclusão */}
       {excluindoId && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs animate-in fade-in duration-200">
           <div className="relative w-full max-w-md rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-6 shadow-2xl">
