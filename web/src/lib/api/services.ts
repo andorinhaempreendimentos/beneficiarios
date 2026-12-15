@@ -2272,7 +2272,12 @@ export const gruposApi = {
   },
   async get(id: string): Promise<TurmaApi> {
     const sb = await getSupabase();
-    const { data, error } = await sb.from('grupos').select(GRUPO_SELECT).eq('id', id).single();
+    const { data, error } = await sb
+      .from('grupos')
+      .select(GRUPO_SELECT)
+      .eq('id', id)
+      .is('deleted_at', null)
+      .single();
     if (error) throw error;
     if (data) {
       const { count: ocupadasCount, error: errCount } = await sb
@@ -3349,20 +3354,79 @@ function toEquipamentoRow(b: Record<string, unknown>): Database['public']['Table
 // ── Inscrições ───────────────────────────────────────────────────────────
 
 const INSCRICAO_SELECT = '*, grupos(*, nucleos(*), atividades(*)), beneficiarios(*)';
+const INSCRICAO_INNER_BENEFICIARIO_SELECT = '*, grupos(*, nucleos(*), atividades(*)), beneficiarios!inner(*)';
 
 export const inscricoesApi = {
   async list(p?: QP): Promise<Paginated<InscricaoApi>> {
     const sb = await getSupabase();
     const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
-    let q = sb.from('inscricoes').select(INSCRICAO_SELECT, { count: 'exact' });
+    const buscaRaw = typeof p?.busca === 'string' ? p.busca.trim() : '';
+    const termoBusca = buscaRaw.replace(/[,()*%\\]/g, '').trim();
+    const ocultarExcluidos = Boolean(bool(p?.ocultarBeneficiarioExcluido) || termoBusca);
+
+    let q = sb
+      .from('inscricoes')
+      .select(ocultarExcluidos ? INSCRICAO_INNER_BENEFICIARIO_SELECT : INSCRICAO_SELECT, { count: 'exact' });
+    if (ocultarExcluidos) {
+      q = q.is('beneficiarios.deleted_at', null);
+    }
     if (p?.status) q = q.eq('status', String(p.status) as Database['public']['Enums']['status_inscricao']);
-    if (p?.turmaId || (p as any)?.grupoId) q = q.eq('grupo_id', String(p?.turmaId || (p as any)?.grupoId));
+    if (p?.turmaId || p?.grupoId) q = q.eq('grupo_id', String(p?.turmaId || p?.grupoId));
     if (p?.beneficiarioId) q = q.eq('beneficiario_id', String(p.beneficiarioId));
     if (p?.nucleoId) q = q.eq('nucleo_id', String(p.nucleoId));
-    if (p?.semTurma || (p as any)?.semGrupo) q = q.is('grupo_id', null);
+    if (p?.semTurma || p?.semGrupo) q = q.is('grupo_id', null);
+    if (termoBusca) {
+      const orParts = [
+        `nome_completo.ilike.%${termoBusca}%`,
+        `cpf.ilike.%${termoBusca}%`,
+        `celular.ilike.%${termoBusca}%`,
+      ];
+      const digitos = termoBusca.replace(/\D/g, '');
+      if (digitos.length >= 3 && digitos !== termoBusca) {
+        orParts.push(`cpf.ilike.%${digitos}%`, `celular.ilike.%${digitos}%`);
+      }
+      if (digitos.length === 11) {
+        const cpfFmt = `${digitos.slice(0, 3)}.${digitos.slice(3, 6)}.${digitos.slice(6, 9)}-${digitos.slice(9, 11)}`;
+        orParts.push(`cpf.ilike.%${cpfFmt}%`);
+      }
+      q = q.or(orParts.join(','), { referencedTable: 'beneficiarios' });
+    }
     const { data, count, error } = await q.order('created_at', { ascending: false }).range(from, to);
     if (error) throw error;
     return { data: (data ?? []).map(mapInscricao), total: count ?? 0, page, limit };
+  },
+  async resumoPorTurma(turmaId: string): Promise<{
+    total: number;
+    pendente: number;
+    reservada: number;
+    aprovada: number;
+    recusada: number;
+    cancelada: number;
+  }> {
+    const sb = await getSupabase();
+    const statuses = ['pendente', 'reservada', 'aprovada', 'recusada', 'cancelada'] as const;
+    const counts = await Promise.all(
+      statuses.map(async (st) => {
+        const { count, error } = await sb
+          .from('inscricoes')
+          .select('id, beneficiarios!inner(id)', { count: 'exact', head: true })
+          .eq('grupo_id', turmaId)
+          .eq('status', st)
+          .is('beneficiarios.deleted_at', null);
+        if (error) throw error;
+        return [st, count ?? 0] as const;
+      }),
+    );
+    const map = Object.fromEntries(counts) as Record<(typeof statuses)[number], number>;
+    const total = statuses.reduce((acc, st) => acc + map[st], 0);
+    return {
+      total,
+      pendente: map.pendente,
+      reservada: map.reservada,
+      aprovada: map.aprovada,
+      recusada: map.recusada,
+      cancelada: map.cancelada,
+    };
   },
   async get(id: string): Promise<InscricaoApi> {
     const sb = await getSupabase();
