@@ -106,16 +106,6 @@ export default function NucleosPage() {
   }, [filtros, ativos]);
 
   const {
-    data: resumoMetasData,
-    loading: loadingResumoMetas,
-    error: resumoMetasError,
-    refetch: refetchResumoMetas,
-  } = useQuery<NucleosResumoResultado | null>(
-    () => (mostrarResumo ? nucleosApi.resumoMetas() : Promise.resolve(null)),
-    [mostrarResumo],
-  );
-
-  const {
     data: meusNucleos,
     loading: loadingMeusNucleos,
     error: meusNucleosError,
@@ -125,6 +115,22 @@ export default function NucleosPage() {
   );
   const meusNucleosIds = useMemo(() => (meusNucleos ?? []).map((n) => n.id), [meusNucleos]);
   const semNucleos = Boolean(!authLoading && isCoordenador && !loadingMeusNucleos && meusNucleosIds.length === 0);
+
+  const {
+    data: resumoMetasData,
+    loading: loadingResumoMetas,
+    error: resumoMetasError,
+    refetch: refetchResumoMetas,
+  } = useQuery<NucleosResumoResultado | null>(
+    () => {
+      if (!mostrarResumo) return Promise.resolve(null);
+      if (authLoading || (isCoordenador && loadingMeusNucleos)) return Promise.resolve(null);
+      return nucleosApi.resumoMetas(isCoordenador ? meusNucleosIds : undefined);
+    },
+    [mostrarResumo, authLoading, isCoordenador, loadingMeusNucleos, meusNucleosIds],
+  );
+
+  const carregandoResumo = loadingResumoMetas || authLoading || (isCoordenador && loadingMeusNucleos);
 
   const nucleosExibidosResumo = useMemo(() => {
     const list = [...(resumoMetasData?.nucleos || [])];
@@ -390,7 +396,7 @@ export default function NucleosPage() {
                 )}
               </div>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-                Alocação real de alunos ativos por unidade. Clique em um cartão para filtrar a listagem abaixo.
+                Alocação de alunos ativos, em turma e pendentes por unidade. Clique em um cartão para filtrar a listagem abaixo.
               </p>
             </div>
 
@@ -398,9 +404,21 @@ export default function NucleosPage() {
               {resumoMetasData && (
                 <div className="flex items-center gap-2 text-xs flex-wrap">
                   <span className="px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 font-bold border border-sky-200/80 dark:border-sky-800/60 shadow-xs">
-                    Total no Banco:{" "}
+                    Ativos:{" "}
                     <strong className="text-sky-900 dark:text-sky-100 font-extrabold">
                       {resumoMetasData.totalAlunos}
+                    </strong>
+                  </span>
+                  <span className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-200/80 dark:border-emerald-800/60 shadow-xs">
+                    Em turma:{" "}
+                    <strong className="text-emerald-900 dark:text-emerald-100 font-extrabold">
+                      {resumoMetasData.totalEmTurma}
+                    </strong>
+                  </span>
+                  <span className="px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 font-bold border border-amber-200/80 dark:border-amber-800/60 shadow-xs">
+                    Pendentes:{" "}
+                    <strong className="text-amber-900 dark:text-amber-100 font-extrabold">
+                      {resumoMetasData.totalPendentes}
                     </strong>
                   </span>
                 </div>
@@ -435,7 +453,7 @@ export default function NucleosPage() {
                 Tentar novamente
               </Button>
             </div>
-          ) : loadingResumoMetas ? (
+          ) : carregandoResumo ? (
             <div className="py-12 flex flex-col items-center justify-center gap-2 text-zinc-400">
               <div className="w-6 h-6 border-2 border-sky-500 border-t-transparent rounded-full animate-spin" />
               <span className="text-xs">Carregando métricas dos núcleos...</span>
@@ -490,19 +508,36 @@ export default function NucleosPage() {
                               ? "bg-sky-500"
                               : "bg-zinc-300 dark:bg-zinc-600"
                         }`}
-                        style={{ width: `${n.percentual}%` }}
+                        style={{ width: `${Math.min(100, n.percentual)}%` }}
                       />
                     </div>
 
-                    <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
-                      <span>
-                        Banco:{" "}
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      <span className="truncate">
+                        Ativos:{" "}
                         <strong className="text-zinc-800 dark:text-zinc-200 font-semibold">
                           {n.totalBanco}
                         </strong>
+                        {" · "}
+                        Em turma:{" "}
+                        <strong className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                          {n.totalEmTurma}
+                        </strong>
                       </span>
-                      <span className="font-semibold text-zinc-700 dark:text-zinc-300">
+                      <span className="font-semibold text-zinc-700 dark:text-zinc-300 shrink-0">
                         {n.percentual}%
+                      </span>
+                    </div>
+
+                    <div className="mt-1 text-[11px]">
+                      <span
+                        className={
+                          n.totalPendentes > 0
+                            ? "font-semibold text-amber-700 dark:text-amber-400"
+                            : "text-zinc-400 dark:text-zinc-500"
+                        }
+                      >
+                        Pendentes: {n.totalPendentes}
                       </span>
                     </div>
                   </div>

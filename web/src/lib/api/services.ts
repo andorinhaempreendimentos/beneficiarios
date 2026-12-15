@@ -322,6 +322,8 @@ export interface NucleoResumoMeta {
   cidade?: string;
   estado?: string;
   totalBanco: number;
+  totalEmTurma: number;
+  totalPendentes: number;
   totalVagas: number;
   meta: number;
   percentual: number;
@@ -332,6 +334,8 @@ export interface NucleoResumoMeta {
 export interface NucleosResumoResultado {
   nucleos: NucleoResumoMeta[];
   totalAlunos: number;
+  totalEmTurma: number;
+  totalPendentes: number;
   totalVagas: number;
   totalMeta: number;
   nucleosComMetaAtingida: number;
@@ -1789,7 +1793,20 @@ export const nucleosApi = {
       pendenciasCriticas: pends.filter((p: any) => p.gravidade === 'critica' || p.gravidade === 'alta').length,
     };
   },
-  async resumoMetas(): Promise<NucleosResumoResultado> {
+  async resumoMetas(nucleoIdsFiltro?: string[]): Promise<NucleosResumoResultado> {
+    const filtroSet = nucleoIdsFiltro ? new Set(nucleoIdsFiltro) : null;
+    if (filtroSet && filtroSet.size === 0) {
+      return {
+        nucleos: [],
+        totalAlunos: 0,
+        totalEmTurma: 0,
+        totalPendentes: 0,
+        totalVagas: 0,
+        totalMeta: 0,
+        nucleosComMetaAtingida: 0,
+      };
+    }
+
     const sb = createClient();
     const [nucleosRes, orgsRes, objsRes, turmasRes, benefs] = await Promise.all([
       sb
@@ -1812,9 +1829,8 @@ export const nucleosApi = {
       fetchAllInBatches((from, to) =>
         sb
           .from('beneficiarios')
-          .select('id, nucleo_id, beneficiario_grupos(status, deleted_at, grupos(nucleo_id))')
+          .select('id, status, nucleo_id, beneficiario_grupos(status, deleted_at, grupos(nucleo_id, deleted_at))')
           .is('deleted_at', null)
-          .eq('status', 'ativo')
           .order('id', { ascending: true })
           .range(from, to)
       ),
@@ -1842,30 +1858,60 @@ export const nucleosApi = {
       }
     }
 
-    const alunosPorNucleo = new Map<string, Set<string>>();
-    const alunosUnicos = new Set<string>();
-    const vincularAluno = (nid: string | undefined | null, bid: string) => {
-      if (!nid) return;
-      let set = alunosPorNucleo.get(nid);
-      if (!set) {
-        set = new Set<string>();
-        alunosPorNucleo.set(nid, set);
-      }
-      set.add(bid);
-      alunosUnicos.add(bid);
+    type BgResumoRow = {
+      status: string | null;
+      deleted_at: string | null;
+      grupos:
+        | { nucleo_id: string | null; deleted_at: string | null }
+        | Array<{ nucleo_id: string | null; deleted_at: string | null }>
+        | null;
+    };
+    type BenefResumoRow = {
+      id: string;
+      status: string | null;
+      nucleo_id: string | null;
+      beneficiario_grupos: BgResumoRow[] | null;
     };
 
-    for (const b of benefs || []) {
-      const bid = (b as any).id as string;
-      const diretoNid = (b as any).nucleo_id as string | null | undefined;
-      if (diretoNid) vincularAluno(diretoNid, bid);
+    const nucleosBase = (nucleosRes.data || []).filter((n) => !filtroSet || filtroSet.has(n.id));
+    const validNucleoIds = new Set(nucleosBase.map((n) => n.id));
 
-      const bgList = (b as any).beneficiario_grupos as any[] | undefined;
-      for (const bg of bgList ?? []) {
-        if (bg?.deleted_at) continue;
-        if (bg?.status && bg.status !== 'ativo') continue;
-        const grupoNid = bg?.grupos?.nucleo_id as string | undefined;
-        if (grupoNid) vincularAluno(grupoNid, bid);
+    const ativosPorNucleo = new Map<string, Set<string>>();
+    const emTurmaPorNucleo = new Map<string, Set<string>>();
+    const pendentesPorNucleo = new Map<string, Set<string>>();
+    const ativosUnicos = new Set<string>();
+    const emTurmaUnicos = new Set<string>();
+    const pendentesUnicos = new Set<string>();
+
+    const vincular = (
+      mapa: Map<string, Set<string>>,
+      globalSet: Set<string>,
+      nid: string | undefined | null,
+      bid: string,
+    ) => {
+      if (!nid || !validNucleoIds.has(nid)) return;
+      let set = mapa.get(nid);
+      if (!set) {
+        set = new Set<string>();
+        mapa.set(nid, set);
+      }
+      set.add(bid);
+      globalSet.add(bid);
+    };
+
+    for (const b of (benefs || []) as BenefResumoRow[]) {
+      if (b.status !== 'ativo' && b.status !== 'pendente') continue;
+      const isAtivo = b.status === 'ativo';
+      const mapaPrincipal = isAtivo ? ativosPorNucleo : pendentesPorNucleo;
+      const setPrincipal = isAtivo ? ativosUnicos : pendentesUnicos;
+
+      vincular(mapaPrincipal, setPrincipal, b.nucleo_id, b.id);
+      for (const bg of b.beneficiario_grupos ?? []) {
+        if (bg.deleted_at || (bg.status && bg.status !== 'ativo')) continue;
+        const grupo = Array.isArray(bg.grupos) ? bg.grupos[0] : bg.grupos;
+        if (!grupo || grupo.deleted_at) continue;
+        vincular(mapaPrincipal, setPrincipal, grupo.nucleo_id, b.id);
+        if (isAtivo) vincular(emTurmaPorNucleo, emTurmaUnicos, grupo.nucleo_id, b.id);
       }
     }
 
@@ -1880,11 +1926,13 @@ export const nucleosApi = {
     let totalMeta = 0;
     let nucleosComMetaAtingida = 0;
 
-    const nucleos: NucleoResumoMeta[] = (nucleosRes.data || []).map((n: any) => {
-      const alunos = alunosPorNucleo.get(n.id)?.size ?? 0;
+    const nucleos: NucleoResumoMeta[] = nucleosBase.map((n) => {
+      const alunos = ativosPorNucleo.get(n.id)?.size ?? 0;
+      const emTurma = emTurmaPorNucleo.get(n.id)?.size ?? 0;
+      const pendentes = pendentesPorNucleo.get(n.id)?.size ?? 0;
       const vagas = mapVagas.get(n.id) ?? 0;
       const metaNucleo = (n.organizacao_id ? metaPorOrgId.get(n.organizacao_id) : undefined) ?? 100;
-      const pct = metaNucleo > 0 ? Math.min(100, Math.round((alunos / metaNucleo) * 100)) : 0;
+      const pct = metaNucleo > 0 ? Math.round((alunos / metaNucleo) * 100) : 0;
       if (alunos >= metaNucleo) nucleosComMetaAtingida++;
       totalVagas += vagas;
       totalMeta += metaNucleo;
@@ -1896,6 +1944,8 @@ export const nucleosApi = {
         cidade: n.cidade ?? undefined,
         estado: n.estado ?? undefined,
         totalBanco: alunos,
+        totalEmTurma: emTurma,
+        totalPendentes: pendentes,
         totalVagas: vagas,
         meta: metaNucleo,
         percentual: pct,
@@ -1906,7 +1956,9 @@ export const nucleosApi = {
 
     return {
       nucleos,
-      totalAlunos: alunosUnicos.size,
+      totalAlunos: ativosUnicos.size,
+      totalEmTurma: emTurmaUnicos.size,
+      totalPendentes: pendentesUnicos.size,
       totalVagas,
       totalMeta,
       nucleosComMetaAtingida,
