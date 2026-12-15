@@ -89,3 +89,26 @@ export function getMensagemErro(err: unknown, fallback = "Ocorreu um erro inespe
   }
   return fallback;
 }
+
+/** Escapa valores para célula CSV com proteção contra injeção de fórmula em planilhas. */
+export function escaparCelulaCsv(valor: unknown): string {
+  const texto = String(valor ?? "").replace(/\r?\n/g, " ");
+  const seguro = /^[=+\-@\t\r]/.test(texto) ? `'${texto}` : texto;
+  return `"${seguro.replace(/"/g, '""')}"`;
+}
+
+/** Gera e dispara download de arquivo CSV com BOM UTF-8 e separador ponto e vírgula. */
+export function baixarCsv(nomeArquivo: string, headers: string[], linhas: unknown[][]): void {
+  const headerLinha = headers.map(escaparCelulaCsv).join(";");
+  const corpo = linhas.map((cols) => cols.map(escaparCelulaCsv).join(";"));
+  const csv = "\uFEFF" + [headerLinha, ...corpo].join("\r\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = nomeArquivo;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
