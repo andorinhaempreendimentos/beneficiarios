@@ -52,6 +52,14 @@ function ordenarDiasTurma(slots: TurmaApi["slots"]): string[] {
   return diasUnicos.sort((a, b) => DIAS_SEMANA.indexOf(a) - DIAS_SEMANA.indexOf(b));
 }
 
+function normalizarTextoBusca(valor: string): string {
+  return valor
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
 function calcularStatusVagas(vagasTotais: number, matriculadosCount: number) {
   const vagasLivres = Math.max(0, vagasTotais - matriculadosCount);
   const excedente = Math.max(0, matriculadosCount - vagasTotais);
@@ -73,7 +81,7 @@ export default function TurmasPage() {
 
   const [processando, setProcessando] = useState(false);
   const [modalVagas, setModalVagas] = useState(false);
-  const [ajusteVagas, setAjusteVagas] = useState<number>(0);
+  const [ajusteVagas, setAjusteVagas] = useState<string>("");
 
   const filterScopeKey = `${objetoId}|${estado}|${cidade}|${organizacaoId}|${nucleoId}|${mostrarUsoInterno}`;
   const [paginaState, setPaginaState] = useState<{ scope: string; page: number }>({
@@ -119,12 +127,20 @@ export default function TurmasPage() {
     return Object.fromEntries(nucleos.map((n) => [n.id, normalizarNucleoLocalizacao(n)]));
   }, [nucleos]);
 
+  const atividadesById = useMemo<Record<string, AtividadeApi>>(() => {
+    return Object.fromEntries(atividades.map((a) => [a.id, a]));
+  }, [atividades]);
+
   const rawResultado = useMemo(() => pageData?.data ?? [], [pageData]);
 
   const resultado = useMemo(() => {
+    const termoBusca = normalizarTextoBusca(ativos.busca);
     return rawResultado.filter((tTurma: TurmaApi) => {
+      const atividade = (tTurma.atividadeId ? atividadesById[tTurma.atividadeId] : undefined) || tTurma.atividade;
+      const ehUsoInterno = tTurma.tipo === "operacional" || Boolean(atividade?.usoInterno);
+
       // Ocultar uso interno e operacional por padrão
-      if (!mostrarUsoInterno && (tTurma.tipo === "operacional" || tTurma.atividade?.usoInterno)) return false;
+      if (!mostrarUsoInterno && ehUsoInterno) return false;
 
       const nucleoEncontrado =
         nucleoById[tTurma.nucleoId] ??
@@ -132,9 +148,36 @@ export default function TurmasPage() {
       const estadoUf = nucleoEncontrado?.estadoUf ?? "Não informado";
       const cidadeNome = nucleoEncontrado?.cidadeNome ?? "Não informada";
 
-      // Filtro de busca por nome
-      if (ativos.busca && !tTurma.nome.toLowerCase().includes(ativos.busca.toLowerCase())) {
-        return false;
+      // Filtro de busca geral (nome, apelido do dicionário, núcleo, atividade, professor, dias, idade, tipo)
+      if (termoBusca) {
+        const termoGrupo = t("turma", "Grupo", false, atividade);
+        const nomeAdaptado = formatarNomeGrupo(tTurma.nome, termoGrupo);
+        const diasStr = ehUsoInterno ? "" : ordenarDiasTurma(tTurma.slots).join(" ");
+        const idadeStr =
+          !ehUsoInterno && tTurma.idadeMinima != null && tTurma.idadeMaxima != null
+            ? `${tTurma.idadeMinima} a ${tTurma.idadeMaxima} anos`
+            : "";
+        const tipoStr = tTurma.tipo === "operacional" ? "operacional" : atividade?.usoInterno ? "uso interno" : "regular";
+        const textoBusca = normalizarTextoBusca(
+          [
+            tTurma.nome,
+            nomeAdaptado,
+            tTurma.identificador ?? "",
+            nucleoEncontrado?.identificacao ?? "",
+            nucleoEncontrado?.nomeLocal ?? "",
+            atividade?.nome ?? "",
+            (tTurma.responsaveisNomes ?? []).join(" "),
+            diasStr,
+            idadeStr,
+            tTurma.faixaEtaria?.nome ?? "",
+            tTurma.faixaEtaria?.sigla ?? "",
+            tipoStr,
+            tTurma.exclusiva ? "exclusiva" : "",
+          ].join(" ")
+        );
+        if (!textoBusca.includes(termoBusca)) {
+          return false;
+        }
       }
 
       // Filtro de atividade
@@ -179,32 +222,35 @@ export default function TurmasPage() {
 
       return true;
     });
-  }, [rawResultado, objetoId, estado, cidade, organizacaoId, nucleoId, nucleoById, mostrarUsoInterno, ativos]);
+  }, [rawResultado, objetoId, estado, cidade, organizacaoId, nucleoId, nucleoById, atividadesById, mostrarUsoInterno, ativos, t]);
 
   const selectedIdsVisiveis = useMemo(() => {
     const ids = new Set(resultado.map((item) => item.id));
     return selectedIds.filter((id) => ids.has(id));
   }, [selectedIds, resultado]);
 
+  const vagasParaAdicionar = /^\d+$/.test(ajusteVagas.trim()) ? Number.parseInt(ajusteVagas.trim(), 10) : 0;
+  const vagasAdicionarValidas = Number.isInteger(vagasParaAdicionar) && vagasParaAdicionar > 0;
+
   async function ajustarVagasLote() {
-    if (selectedIdsVisiveis.length === 0) return;
+    if (selectedIdsVisiveis.length === 0 || !vagasAdicionarValidas) return;
     setProcessando(true);
     try {
       const turmasSelecionadas = resultado.filter((t) => selectedIdsVisiveis.includes(t.id));
       await Promise.all(
         turmasSelecionadas.map(async (t) => {
-          const novasVagas = Math.max(0, (t.vagasTotais || 0) + ajusteVagas);
+          const novasVagas = (t.vagasTotais || 0) + vagasParaAdicionar;
           await turmasApi.update(t.id, { vagasTotais: novasVagas });
         })
       );
-      toast.success(`Vagas ajustadas com sucesso em ${selectedIdsVisiveis.length} ${t("turma", "turma", selectedIdsVisiveis.length > 1).toLowerCase()}`);
+      toast.success(`Vagas aumentadas com sucesso em ${selectedIdsVisiveis.length} ${t("turma", "turma", selectedIdsVisiveis.length > 1).toLowerCase()}`);
       setModalVagas(false);
-      setAjusteVagas(0);
+      setAjusteVagas("");
       refetch();
       setSelectedIds([]);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Erro desconhecido";
-      toast.error("Erro ao ajustar vagas: " + msg);
+      toast.error("Erro ao aumentar vagas: " + msg);
     } finally {
       setProcessando(false);
     }
@@ -332,7 +378,7 @@ export default function TurmasPage() {
       <FilterBar onFilter={aplicar} onClear={limpar}>
         <Field label="Busca" className="xl:col-span-2">
           <Input
-            placeholder={`Nome da ${t("turma", "turma").toLowerCase()}`}
+            placeholder={`Nome, ${t("local", "núcleo").toLowerCase()}, ${t("atividade", "atividade").toLowerCase()}, professor ou dia...`}
             value={filtros.busca}
             onChange={(e) => setFiltros((f) => ({ ...f, busca: e.target.value }))}
           />
@@ -847,12 +893,15 @@ export default function TurmasPage() {
       >
         <button
           type="button"
-          onClick={() => setModalVagas(true)}
+          onClick={() => {
+            setAjusteVagas("");
+            setModalVagas(true);
+          }}
           disabled={processando}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white transition-all shadow-xs disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
         >
           <Users className="h-3.5 w-3.5" />
-          <span>Ajustar Vagas</span>
+          <span>Aumentar Vagas</span>
         </button>
 
         <button
@@ -865,27 +914,32 @@ export default function TurmasPage() {
         </button>
       </BulkActionsBar>
 
-      {/* Modal de Ajustar Vagas em Lote */}
+      {/* Modal de Aumentar Vagas em Lote */}
       {modalVagas && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
             <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-100 mb-2">
-              Ajustar Vagas em {selectedIdsVisiveis.length} {t("turma", "Turma", selectedIdsVisiveis.length > 1)}
+              Aumentar Vagas em {selectedIdsVisiveis.length} {t("turma", "Turma", selectedIdsVisiveis.length > 1)}
             </h3>
             <p className="text-xs text-zinc-500 mb-4">
-              Digite a quantidade de vagas a somar ou subtrair (ex: 5 para adicionar 5 vagas, -2 para remover 2 vagas).
+              Informe quantas vagas deseja adicionar (ex: 5 para somar 5 vagas). Não é permitido reduzir vagas aqui.
             </p>
             <input
               type="number"
+              min={1}
+              step={1}
               value={ajusteVagas}
-              onChange={(e) => setAjusteVagas(parseInt(e.target.value) || 0)}
-              placeholder="Ex: 5 ou -2"
+              onChange={(e) => setAjusteVagas(e.target.value.replace(/[^0-9]/g, ""))}
+              placeholder="Ex: 5"
               className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent p-3 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-sky-500"
             />
             <div className="flex gap-3 mt-5">
               <button
                 type="button"
-                onClick={() => setModalVagas(false)}
+                onClick={() => {
+                  setModalVagas(false);
+                  setAjusteVagas("");
+                }}
                 className="flex-1 rounded-lg border border-zinc-300 dark:border-zinc-700 px-4 py-2 text-sm font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
               >
                 Cancelar
@@ -893,10 +947,10 @@ export default function TurmasPage() {
               <button
                 type="button"
                 onClick={ajustarVagasLote}
-                disabled={processando || ajusteVagas === 0}
+                disabled={processando || !vagasAdicionarValidas}
                 className="flex-1 rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-700 transition-colors disabled:opacity-50 cursor-pointer"
               >
-                {processando ? "Salvando..." : "Confirmar Ajuste"}
+                {processando ? "Salvando..." : "Confirmar Aumento"}
               </button>
             </div>
           </div>

@@ -15,7 +15,14 @@ export default async function DetalhesTurmaPage({ params }: { params: Promise<{ 
     beneficiariosApi.listAll().catch(() => []),
   ]);
 
-  const outrasTurmas = todasTurmasRes.data.filter((item) => item.id !== t.id);
+  const outrasTurmas = todasTurmasRes.data
+    .filter((item) => item.id !== t.id && item.tipo !== "operacional" && !item.atividade?.usoInterno)
+    .sort((a, b) => {
+      const nA = a.nucleo?.identificacao ?? "";
+      const nB = b.nucleo?.identificacao ?? "";
+      const cmpNucleo = nA.localeCompare(nB, "pt-BR");
+      return cmpNucleo !== 0 ? cmpNucleo : a.nome.localeCompare(b.nome, "pt-BR");
+    });
 
   return (
     <DetalhesTurmaView

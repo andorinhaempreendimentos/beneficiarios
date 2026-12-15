@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { Badge, Card, CardBody, CardHeader, LinkButton, PageHeader } from "@/components/ui";
 import { GestaoMatriculasRoster } from "@/components/turmas/GestaoMatriculasRoster";
 import { formatarData, formatarNomeGrupo } from "@/lib/utils";
@@ -36,8 +37,9 @@ export function DetalhesTurmaView({
   const nomeAdaptado = formatarNomeGrupo(turma.nome, termoGrupo);
 
   const usoInterno = turma.tipo === "operacional" || (atividade?.usoInterno ?? false);
-  const vagasLivres = Math.max(0, turma.vagasTotais - qtdOcupadas);
-  const excedente = Math.max(0, qtdOcupadas - turma.vagasTotais);
+  const [qtdOcupadasAtual, setQtdOcupadasAtual] = useState(qtdOcupadas);
+  const vagasLivres = Math.max(0, turma.vagasTotais - qtdOcupadasAtual);
+  const excedente = Math.max(0, qtdOcupadasAtual - turma.vagasTotais);
 
   return (
     <div className="flex flex-col gap-6">
@@ -115,7 +117,7 @@ export function DetalhesTurmaView({
               </div>
               <div>
                 <p className="text-zinc-500">{termoParticipantePlural} matriculados</p>
-                <p className="text-zinc-800">{qtdOcupadas}</p>
+                <p className="text-zinc-800">{qtdOcupadasAtual}</p>
               </div>
               <div>
                 <p className="text-zinc-500">Vagas disponíveis</p>
@@ -140,6 +142,7 @@ export function DetalhesTurmaView({
             matriculadosIniciais={matriculados}
             outrasTurmas={outrasTurmas}
             todosBeneficiarios={todosBeneficiarios}
+            onMatriculadosChange={setQtdOcupadasAtual}
           />
         </>
       )}

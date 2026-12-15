@@ -14,6 +14,7 @@ interface GestaoMatriculasRosterProps {
   matriculadosIniciais: BeneficiarioApi[];
   outrasTurmas: TurmaApi[];
   todosBeneficiarios: BeneficiarioApi[];
+  onMatriculadosChange?: (novaQuantidade: number) => void;
 }
 
 export function GestaoMatriculasRoster({
@@ -21,6 +22,7 @@ export function GestaoMatriculasRoster({
   matriculadosIniciais,
   outrasTurmas,
   todosBeneficiarios,
+  onMatriculadosChange,
 }: GestaoMatriculasRosterProps) {
   const { toast } = useToast();
   const { t } = useDicionario();
@@ -51,7 +53,10 @@ export function GestaoMatriculasRoster({
     try {
       await turmasApi.matricular(turmaAtual.id, beneficiarioParaAdicionar);
       const aluno = todosBeneficiarios.find((b) => b.id === beneficiarioParaAdicionar);
-      if (aluno) setMatriculados((prev) => [...prev, aluno]);
+      const proximaLista =
+        aluno && !matriculados.some((m) => m.id === aluno.id) ? [...matriculados, aluno] : matriculados;
+      setMatriculados(proximaLista);
+      onMatriculadosChange?.(proximaLista.length);
       toast.success(`${termoParticipante} matriculado(a) com sucesso no(a) ${termoGrupo.toLowerCase()}!`);
       setModalAdicionar(false);
       setBeneficiarioParaAdicionar("");
@@ -67,7 +72,9 @@ export function GestaoMatriculasRoster({
     setLoading(true);
     try {
       await turmasApi.desmatricular(turmaAtual.id, beneficiarioId);
-      setMatriculados((prev) => prev.filter((b) => b.id !== beneficiarioId));
+      const proximaLista = matriculados.filter((b) => b.id !== beneficiarioId);
+      setMatriculados(proximaLista);
+      onMatriculadosChange?.(proximaLista.length);
       toast.success(`${termoParticipante} removido(a) do(a) ${termoGrupo.toLowerCase()} com sucesso.`);
     } catch (err: any) {
       toast.error(err.message || `Erro ao remover ${termoParticipante.toLowerCase()}.`);
@@ -81,7 +88,9 @@ export function GestaoMatriculasRoster({
     setLoading(true);
     try {
       await turmasApi.migrar(modalMigrar.id, turmaAtual.id, turmaDestinoId);
-      setMatriculados((prev) => prev.filter((b) => b.id !== modalMigrar.id));
+      const proximaLista = matriculados.filter((b) => b.id !== modalMigrar.id);
+      setMatriculados(proximaLista);
+      onMatriculadosChange?.(proximaLista.length);
       toast.success(`${termoParticipante} transferido(a) para o(a) novo(a) ${termoGrupo.toLowerCase()} com sucesso!`);
       setModalMigrar(null);
       setTurmaDestinoId("");
