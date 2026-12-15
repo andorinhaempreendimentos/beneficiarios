@@ -37,6 +37,7 @@ export function DetalhesTurmaView({
 
   const usoInterno = turma.tipo === "operacional" || (atividade?.usoInterno ?? false);
   const vagasLivres = Math.max(0, turma.vagasTotais - qtdOcupadas);
+  const excedente = Math.max(0, qtdOcupadas - turma.vagasTotais);
 
   return (
     <div className="flex flex-col gap-6">
@@ -118,7 +119,10 @@ export function DetalhesTurmaView({
               </div>
               <div>
                 <p className="text-zinc-500">Vagas disponíveis</p>
-                <Badge tone={vagasLivres > 0 ? "green" : "red"}>{vagasLivres}</Badge>
+                <div className="mt-0.5 flex items-center gap-2 flex-wrap">
+                  <Badge tone={vagasLivres > 0 ? "green" : "red"}>{vagasLivres}</Badge>
+                  {excedente > 0 && <Badge tone="amber">{excedente} acima</Badge>}
+                </div>
               </div>
               <div>
                 <p className="text-zinc-500">{termoResponsavelPlural}</p>

@@ -2196,15 +2196,20 @@ export const gruposApi = {
     const rows = data ?? [];
     if (rows.length > 0) {
       const ids = rows.map((r: any) => r.id);
-      const { data: bts } = await sb
-        .from('beneficiario_grupos')
-        .select('grupo_id')
-        .in('grupo_id', ids)
-        .eq('status', 'ativo')
-        .is('deleted_at', null);
+      const bts = await fetchAllInBatches<{ grupo_id: string }>((bFrom, bTo) =>
+        sb
+          .from('beneficiario_grupos')
+          .select('grupo_id, beneficiarios!inner(id)')
+          .in('grupo_id', ids)
+          .eq('status', 'ativo')
+          .is('deleted_at', null)
+          .is('beneficiarios.deleted_at', null)
+          .order('id', { ascending: true })
+          .range(bFrom, bTo)
+      );
       const ocupadosMap = new Map<string, number>();
-      for (const bt of bts ?? []) {
-        const gid = (bt as any).grupo_id;
+      for (const bt of bts) {
+        const gid = bt.grupo_id;
         ocupadosMap.set(gid, (ocupadosMap.get(gid) ?? 0) + 1);
       }
       for (const r of rows as any[]) {
@@ -2218,12 +2223,14 @@ export const gruposApi = {
     const { data, error } = await sb.from('grupos').select(GRUPO_SELECT).eq('id', id).single();
     if (error) throw error;
     if (data) {
-      const { count: ocupadasCount } = await sb
+      const { count: ocupadasCount, error: errCount } = await sb
         .from('beneficiario_grupos')
-        .select('id', { count: 'exact', head: true })
+        .select('id, beneficiarios!inner(id)', { count: 'exact', head: true })
         .eq('grupo_id', id)
         .eq('status', 'ativo')
-        .is('deleted_at', null);
+        .is('deleted_at', null)
+        .is('beneficiarios.deleted_at', null);
+      if (errCount) throw errCount;
       (data as any)._vagasOcupadas = ocupadasCount ?? 0;
     }
     return mapTurma(data);

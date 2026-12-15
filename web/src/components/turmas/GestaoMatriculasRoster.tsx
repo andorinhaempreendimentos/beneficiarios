@@ -249,6 +249,7 @@ export function GestaoMatriculasRoster({
                 <option value="">Selecione o(a) {termoGrupo.toLowerCase()} de destino...</option>
                 {outrasTurmas.map((turmaDest) => (
                   <option key={turmaDest.id} value={turmaDest.id}>
+                    {turmaDest.nucleo?.identificacao ? `${turmaDest.nucleo.identificacao} — ` : ""}
                     {turmaDest.nome} ({turmaDest.vagasTotais} vagas)
                   </option>
                 ))}

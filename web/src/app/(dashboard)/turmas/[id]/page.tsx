@@ -10,8 +10,8 @@ export default async function DetalhesTurmaPage({ params }: { params: Promise<{ 
   const [nucleo, atividade, matriculadosRes, todasTurmasRes, todosBeneficiariosRes] = await Promise.all([
     t.nucleoId ? nucleosApi.get(t.nucleoId).catch(() => null) : null,
     t.atividadeId ? atividadesApi.get(t.atividadeId).catch(() => null) : null,
-    beneficiariosApi.list({ turmaId: t.id, limit: 200 }).catch(() => ({ data: [], total: 0, page: 1, limit: 200 })),
-    turmasApi.list({ limit: 100 }).catch(() => ({ data: [], total: 0, page: 1, limit: 100 })),
+    beneficiariosApi.list({ turmaId: t.id, limit: 500 }).catch(() => ({ data: [], total: 0, page: 1, limit: 500 })),
+    turmasApi.list({ limit: 500 }).catch(() => ({ data: [], total: 0, page: 1, limit: 500 })),
     beneficiariosApi.listAll().catch(() => []),
   ]);
 

@@ -2,10 +2,11 @@
 
 import { useState, useCallback, useMemo, useEffect } from "react";
 import Link from "next/link";
-import { Download, Trash2, Dumbbell, Building2, Users, Calendar, Clock, Check, Copy } from "lucide-react";
+import { Download, Trash2, Users, Check, AlertCircle } from "lucide-react";
 import { useToast } from "@/components/providers/ToastProvider";
 import {
   Badge,
+  Button,
   Card,
   FilterBar,
   Field,
@@ -31,6 +32,7 @@ import {
 } from "@/lib/api/services";
 import { useLocationFilter } from "@/components/providers/LocationFilterProvider";
 import { useDicionario } from "@/components/providers/DictionaryProvider";
+import { normalizarNucleoLocalizacao } from "@/lib/location";
 import { formatarNomeGrupo } from "@/lib/utils";
 
 const PER_PAGE = 15;
@@ -39,11 +41,28 @@ const EMPTY = { busca: "", nucleoId: "", atividadeId: "", exclusiva: "", idadeMi
 
 type FiltrosForm = typeof EMPTY;
 
+function escaparCelulaCsv(valor: unknown): string {
+  const texto = String(valor ?? "").replace(/\r?\n/g, " ");
+  const seguro = /^[=+\-@\t\r]/.test(texto) ? `'${texto}` : texto;
+  return `"${seguro.replace(/"/g, '""')}"`;
+}
+
+function ordenarDiasTurma(slots: TurmaApi["slots"]): string[] {
+  const diasUnicos = Array.from(new Set((slots ?? []).map((s) => s.dia).filter(Boolean)));
+  return diasUnicos.sort((a, b) => DIAS_SEMANA.indexOf(a) - DIAS_SEMANA.indexOf(b));
+}
+
+function calcularStatusVagas(vagasTotais: number, matriculadosCount: number) {
+  const vagasLivres = Math.max(0, vagasTotais - matriculadosCount);
+  const excedente = Math.max(0, matriculadosCount - vagasTotais);
+  const vagasOcupadasPct = vagasTotais > 0 ? Math.min(100, Math.round((matriculadosCount / vagasTotais) * 100)) : 0;
+  return { vagasLivres, excedente, vagasOcupadasPct };
+}
+
 export default function TurmasPage() {
   const { toast } = useToast();
   const { t } = useDicionario();
-  const { estado, cidade, organizacaoId, nucleoId } = useLocationFilter();
-  const [pagina, setPagina] = useState(1);
+  const { objetoId, estado, cidade, organizacaoId, nucleoId } = useLocationFilter();
   const [filtros, setFiltros] = useState<FiltrosForm>(EMPTY);
   const [ativos, setAtivos] = useState<FiltrosForm>(EMPTY);
   const [viewMode, setViewMode] = useState<ViewMode>("cards");
@@ -56,166 +75,233 @@ export default function TurmasPage() {
   const [modalVagas, setModalVagas] = useState(false);
   const [ajusteVagas, setAjusteVagas] = useState<number>(0);
 
-  async function duplicarTurmas() {
-    if (selectedIds.length === 0) return;
-    setProcessando(true);
-    try {
-      const turmasSelecionadas = resultado.filter((t) => selectedIds.includes(t.id));
-      await Promise.all(
-        turmasSelecionadas.map(async (t) => {
-          const copia = {
-            nome: `${t.nome} (Cópia)`,
-            nucleoId: t.nucleoId,
-            atividadeId: t.atividadeId,
-            vagasTotais: t.vagasTotais,
-            exclusiva: t.exclusiva,
-            dataInicio: t.dataInicio,
-          };
-          await turmasApi.create(copia);
-        })
-      );
-      toast.success(`${selectedIds.length} ${t("turma", "turma", selectedIds.length > 1).toLowerCase()} duplicada(s) com sucesso`);
-      refetch();
-      setSelectedIds([]);
-    } catch (err: any) {
-      toast.error(`Erro ao duplicar ${t("turma", "turmas", true).toLowerCase()}: ` + (err?.message || "Erro desconhecido"));
-    } finally {
-      setProcessando(false);
-    }
-  }
-
-  async function ajustarVagasLote() {
-    if (selectedIds.length === 0) return;
-    setProcessando(true);
-    try {
-      const turmasSelecionadas = resultado.filter((t) => selectedIds.includes(t.id));
-      await Promise.all(
-        turmasSelecionadas.map(async (t) => {
-          const novasVagas = Math.max(0, (t.vagasTotais || 0) + ajusteVagas);
-          await turmasApi.update(t.id, { vagasTotais: novasVagas });
-        })
-      );
-      toast.success(`Vagas ajustadas com sucesso em ${selectedIds.length} ${t("turma", "turma", selectedIds.length > 1).toLowerCase()}`);
-      setModalVagas(false);
-      setAjusteVagas(0);
-      refetch();
-      setSelectedIds([]);
-    } catch (err: any) {
-      toast.error("Erro ao ajustar vagas: " + (err?.message || "Erro desconhecido"));
-    } finally {
-      setProcessando(false);
-    }
-  }
+  const filterScopeKey = `${objetoId}|${estado}|${cidade}|${organizacaoId}|${nucleoId}|${mostrarUsoInterno}`;
+  const [paginaState, setPaginaState] = useState<{ scope: string; page: number }>({
+    scope: filterScopeKey,
+    page: 1,
+  });
+  const setPagina = useCallback(
+    (nextPage: number) => {
+      setPaginaState({ scope: filterScopeKey, page: nextPage });
+    },
+    [filterScopeKey]
+  );
 
   useEffect(() => {
+    const mudou =
+      filtros.busca !== ativos.busca ||
+      filtros.nucleoId !== ativos.nucleoId ||
+      filtros.atividadeId !== ativos.atividadeId ||
+      filtros.exclusiva !== ativos.exclusiva ||
+      filtros.idadeMin !== ativos.idadeMin ||
+      filtros.idadeMax !== ativos.idadeMax ||
+      filtros.diasSemana.join(",") !== ativos.diasSemana.join(",");
+    if (!mudou) return;
     const timer = setTimeout(() => {
       setPagina(1);
       setAtivos(filtros);
     }, 300);
     return () => clearTimeout(timer);
-  }, [filtros]);
+  }, [filtros, ativos, setPagina]);
 
   const queryParams = useMemo<QP>(() => {
     return { page: 1, limit: 500 };
   }, []);
 
-  const { data: pageData, loading, refetch } = useQuery<Paginated<TurmaApi>>(() => turmasApi.list(queryParams), [queryParams]);
-  const { data: nucleosData } = useQuery<Paginated<NucleoApi>>(() => nucleosApi.list({ limit: 200 }), []);
-  const { data: atividadesData } = useQuery<Paginated<AtividadeApi>>(() => atividadesApi.list({ limit: 200 }), []);
+  const { data: pageData, loading, error: pageError, refetch } = useQuery<Paginated<TurmaApi>>(() => turmasApi.list(queryParams), [queryParams]);
+  const { data: nucleosData, loading: loadingNucleos, error: nucleosError } = useQuery<Paginated<NucleoApi>>(() => nucleosApi.list({ limit: 500 }), []);
+  const { data: atividadesData, error: atividadesError } = useQuery<Paginated<AtividadeApi>>(() => atividadesApi.list({ limit: 500 }), []);
 
-  const nucleos = nucleosData?.data ?? [];
-  const atividades = atividadesData?.data ?? [];
+  const nucleos = useMemo(() => nucleosData?.data ?? [], [nucleosData]);
+  const atividades = useMemo(() => atividadesData?.data ?? [], [atividadesData]);
 
-  const rawResultado = pageData?.data ?? [];
+  const nucleoById = useMemo<Record<string, ReturnType<typeof normalizarNucleoLocalizacao>>>(() => {
+    return Object.fromEntries(nucleos.map((n) => [n.id, normalizarNucleoLocalizacao(n)]));
+  }, [nucleos]);
+
+  const rawResultado = useMemo(() => pageData?.data ?? [], [pageData]);
 
   const resultado = useMemo(() => {
-    return rawResultado.filter((t: TurmaApi) => {
+    return rawResultado.filter((tTurma: TurmaApi) => {
       // Ocultar uso interno e operacional por padrão
-      if (!mostrarUsoInterno && (t.tipo === "operacional" || t.atividade?.usoInterno)) return false;
+      if (!mostrarUsoInterno && (tTurma.tipo === "operacional" || tTurma.atividade?.usoInterno)) return false;
 
-      const nucleoEncontrado = nucleos.find((n) => n.id === t.nucleoId);
-      let estadoUf = (nucleoEncontrado as any)?.estado as string | undefined;
-      const cidadeNome = nucleoEncontrado?.cidade || "Não informada";
-
-      if (!estadoUf) {
-        if (cidadeNome.toLowerCase() === "palmas") estadoUf = "TO";
-        else if (cidadeNome.toLowerCase() === "recife") estadoUf = "PE";
-        else estadoUf = "Não informado";
-      }
+      const nucleoEncontrado =
+        nucleoById[tTurma.nucleoId] ??
+        (tTurma.nucleo ? normalizarNucleoLocalizacao(tTurma.nucleo) : undefined);
+      const estadoUf = nucleoEncontrado?.estadoUf ?? "Não informado";
+      const cidadeNome = nucleoEncontrado?.cidadeNome ?? "Não informada";
 
       // Filtro de busca por nome
-      if (ativos.busca && !t.nome.toLowerCase().includes(ativos.busca.toLowerCase())) {
+      if (ativos.busca && !tTurma.nome.toLowerCase().includes(ativos.busca.toLowerCase())) {
         return false;
       }
 
       // Filtro de atividade
-      if (ativos.atividadeId && t.atividadeId !== ativos.atividadeId) {
+      if (ativos.atividadeId && tTurma.atividadeId !== ativos.atividadeId) {
         return false;
       }
 
       // Filtro de exclusiva
       if (ativos.exclusiva !== "") {
         const isExclusiva = ativos.exclusiva === "true";
-        if (Boolean(t.exclusiva) !== isExclusiva) return false;
+        if (Boolean(tTurma.exclusiva) !== isExclusiva) return false;
       }
 
-      // Filtro de núcleo: se selecionado, filtra pelo núcleo; se vazio ("Todos"), traz todos os núcleos
-      if (ativos.nucleoId && t.nucleoId !== ativos.nucleoId) {
+      // Filtro de núcleo na barra local
+      if (ativos.nucleoId && tTurma.nucleoId !== ativos.nucleoId) {
         return false;
       }
 
-      // Localização global
+      // Localização global do topo
+      const objIdNucleo = nucleoEncontrado?.organizacao?.objetoId;
+      const bateObjeto = objetoId === "Todos" || (Boolean(objIdNucleo) && objIdNucleo === objetoId);
       const bateEstado = estado === "Todos" || estadoUf === estado;
       const bateCidade = cidade === "Todas" || cidadeNome === cidade;
-      const bateOrg = organizacaoId === "Todas" || (nucleoEncontrado?.organizacaoId === organizacaoId);
-      if (!bateEstado || !bateCidade || !bateOrg) return false;
+      const bateOrg = organizacaoId === "Todas" || nucleoEncontrado?.organizacaoId === organizacaoId;
+      const bateNucleoGlobal = nucleoId === "Todos" || tTurma.nucleoId === nucleoId;
+      if (!bateObjeto || !bateEstado || !bateCidade || !bateOrg || !bateNucleoGlobal) return false;
 
       // Filtro de idade: turma deve cobrir a faixa
       const minFiltro = ativos.idadeMin !== "" ? Number(ativos.idadeMin) : null;
       const maxFiltro = ativos.idadeMax !== "" ? Number(ativos.idadeMax) : null;
       const bateIdade =
-        (minFiltro === null || (t.idadeMinima != null && t.idadeMinima >= minFiltro)) &&
-        (maxFiltro === null || (t.idadeMaxima != null && t.idadeMaxima <= maxFiltro));
+        (minFiltro === null || (tTurma.idadeMinima != null && tTurma.idadeMinima >= minFiltro)) &&
+        (maxFiltro === null || (tTurma.idadeMaxima != null && tTurma.idadeMaxima <= maxFiltro));
       if (!bateIdade) return false;
 
       // Filtro de dias: turma deve ter slot em TODOS os dias selecionados
       const diasFiltro = ativos.diasSemana;
       const bateDias =
         diasFiltro.length === 0 ||
-        diasFiltro.every((dia) => (t.slots ?? []).some((s: any) => s.dia === dia));
+        diasFiltro.every((dia) => (tTurma.slots ?? []).some((s) => s.dia === dia));
       if (!bateDias) return false;
 
       return true;
     });
-  }, [rawResultado, estado, cidade, organizacaoId, nucleos, mostrarUsoInterno, ativos]);
+  }, [rawResultado, objetoId, estado, cidade, organizacaoId, nucleoId, nucleoById, mostrarUsoInterno, ativos]);
+
+  const selectedIdsVisiveis = useMemo(() => {
+    const ids = new Set(resultado.map((item) => item.id));
+    return selectedIds.filter((id) => ids.has(id));
+  }, [selectedIds, resultado]);
+
+  async function ajustarVagasLote() {
+    if (selectedIdsVisiveis.length === 0) return;
+    setProcessando(true);
+    try {
+      const turmasSelecionadas = resultado.filter((t) => selectedIdsVisiveis.includes(t.id));
+      await Promise.all(
+        turmasSelecionadas.map(async (t) => {
+          const novasVagas = Math.max(0, (t.vagasTotais || 0) + ajusteVagas);
+          await turmasApi.update(t.id, { vagasTotais: novasVagas });
+        })
+      );
+      toast.success(`Vagas ajustadas com sucesso em ${selectedIdsVisiveis.length} ${t("turma", "turma", selectedIdsVisiveis.length > 1).toLowerCase()}`);
+      setModalVagas(false);
+      setAjusteVagas(0);
+      refetch();
+      setSelectedIds([]);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Erro desconhecido";
+      toast.error("Erro ao ajustar vagas: " + msg);
+    } finally {
+      setProcessando(false);
+    }
+  }
+
+  const carregando = loading || loadingNucleos;
+  const erroApoio = nucleosError || atividadesError;
 
   const total = resultado.length;
   const totalPages = Math.max(1, Math.ceil(total / PER_PAGE));
+  const pagina = paginaState.scope === filterScopeKey ? Math.min(paginaState.page, totalPages) : 1;
   const resultadoPaginado = useMemo(() => {
     const from = (pagina - 1) * PER_PAGE;
     return resultado.slice(from, from + PER_PAGE);
   }, [resultado, pagina]);
 
-  const aplicar = useCallback(() => { setPagina(1); setAtivos(filtros); }, [filtros]);
-  const limpar = useCallback(() => { setFiltros(EMPTY); setAtivos(EMPTY); setPagina(1); }, []);
+  const aplicar = useCallback(() => { setPagina(1); setAtivos(filtros); }, [filtros, setPagina]);
+  const limpar = useCallback(() => { setFiltros(EMPTY); setAtivos(EMPTY); setPagina(1); }, [setPagina]);
 
   const confirmarExclusao = async () => {
     if (!turmaParaExcluir) return;
     setExcluindo(true);
     try {
       await turmasApi.remove(turmaParaExcluir.id);
+      toast.success(`${t("turma", "Turma")} "${turmaParaExcluir.nome}" excluída com sucesso.`);
       setTurmaParaExcluir(null);
       setPagina(1);
       refetch();
-    } catch (err: any) {
-      alert(`Erro ao excluir ${t("turma", "turma").toLowerCase()}: ` + (err?.message || "Ocorreu um erro."));
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Ocorreu um erro.";
+      toast.error(`Erro ao excluir ${t("turma", "turma").toLowerCase()}: ` + msg);
     } finally {
       setExcluindo(false);
     }
   };
 
+  function exportarSelecionadosCsv() {
+    const selecionados = resultado.filter((item) => selectedIdsVisiveis.includes(item.id));
+    if (selecionados.length === 0) return;
+
+    const headers = [
+      "ID",
+      "Turma",
+      "Tipo",
+      "Nucleo",
+      "Atividade",
+      "Faixa Etaria",
+      "Dias",
+      "Vagas Totais",
+      "Matriculados",
+      "Vagas Livres",
+      "Excedente",
+      "Exclusiva",
+    ];
+
+    const rows = selecionados.map((item) => {
+      const nucleo = nucleoById[item.nucleoId] ?? item.nucleo;
+      const atividade = atividades.find((a) => a.id === item.atividadeId) || item.atividade;
+      const ehUsoInterno = item.tipo === "operacional" || Boolean(atividade?.usoInterno);
+      const faixa =
+        !ehUsoInterno && item.idadeMinima != null && item.idadeMaxima != null
+          ? `${item.idadeMinima} a ${item.idadeMaxima} anos`
+          : "";
+      const dias = ehUsoInterno ? "" : ordenarDiasTurma(item.slots).join(", ");
+      const matriculadosCount = item.vagasOcupadas ?? 0;
+      const vagasTotais = item.vagasTotais || 0;
+      const { vagasLivres, excedente } = calcularStatusVagas(vagasTotais, matriculadosCount);
+
+      return [
+        escaparCelulaCsv(item.id),
+        escaparCelulaCsv(item.nome),
+        escaparCelulaCsv(item.tipo === "operacional" ? "Operacional" : atividade?.usoInterno ? "Uso Interno" : "Regular"),
+        escaparCelulaCsv(nucleo?.identificacao || ""),
+        escaparCelulaCsv(atividade?.nome || ""),
+        escaparCelulaCsv(faixa),
+        escaparCelulaCsv(dias),
+        escaparCelulaCsv(ehUsoInterno ? "" : vagasTotais),
+        escaparCelulaCsv(ehUsoInterno ? "" : matriculadosCount),
+        escaparCelulaCsv(ehUsoInterno ? "" : vagasLivres),
+        escaparCelulaCsv(ehUsoInterno ? "" : excedente > 0 ? `${excedente} acima` : "0"),
+        escaparCelulaCsv(item.exclusiva ? "Sim" : "Não"),
+      ];
+    });
+
+    const csv = "\uFEFF" + [headers.join(";"), ...rows.map((r) => r.join(";"))].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `turmas_selecionadas_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    toast.success(`${selecionados.length} ${t("turma", "turma", selecionados.length > 1).toLowerCase()} exportada(s) em CSV.`);
+  }
+
   const toggleSelectAll = () => {
-    if (selectedIds.length === resultado.length && resultado.length > 0) {
+    if (selectedIdsVisiveis.length === resultado.length && resultado.length > 0) {
       setSelectedIds([]);
     } else {
       setSelectedIds(resultado.map((t) => t.id));
@@ -228,7 +314,7 @@ export default function TurmasPage() {
     );
   };
 
-  const allSelected = resultado.length > 0 && selectedIds.length === resultado.length;
+  const allSelected = resultado.length > 0 && selectedIdsVisiveis.length === resultado.length;
 
   return (
     <div className="flex flex-col gap-6 pb-12">
@@ -371,9 +457,27 @@ export default function TurmasPage() {
         </Field>
       </FilterBar>
 
+      {erroApoio && (
+        <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>Aviso ao carregar opções de apoio: {erroApoio}</span>
+        </div>
+      )}
+
       <Card>
-        {loading && <div className="px-5 py-8 text-center text-sm text-zinc-400">Carregando…</div>}
-        {!loading && (
+        {carregando ? (
+          <div className="px-5 py-8 text-center text-sm text-zinc-400">Carregando…</div>
+        ) : pageError ? (
+          <div className="flex flex-col items-center gap-3 px-5 py-8 text-center">
+            <AlertCircle className="h-6 w-6 text-red-500" />
+            <p className="text-sm font-medium text-red-600">
+              Não foi possível carregar as {t("turma", "turmas", true).toLowerCase()}: {pageError}
+            </p>
+            <Button type="button" size="sm" variant="outline" onClick={refetch}>
+              Tentar novamente
+            </Button>
+          </div>
+        ) : (
           <>
             {viewMode === "cards" ? (
               <div className="p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -383,20 +487,22 @@ export default function TurmasPage() {
                   </div>
                 ) : (
                   resultadoPaginado.map((tTurma) => {
-                    const nucleo = nucleos.find((n) => n.id === tTurma.nucleoId);
+                    const nucleo = nucleoById[tTurma.nucleoId] ?? tTurma.nucleo;
                     const atividade = atividades.find((a) => a.id === tTurma.atividadeId) || tTurma.atividade;
+                    const ehUsoInterno = tTurma.tipo === "operacional" || Boolean(atividade?.usoInterno);
                     const termoGrupo = t("turma", "Grupo", false, atividade);
                     const nomeAdaptado = formatarNomeGrupo(tTurma.nome, termoGrupo);
-                    const isSelected = selectedIds.includes(tTurma.id);
+                    const isSelected = selectedIdsVisiveis.includes(tTurma.id);
                     const matriculadosCount = tTurma.vagasOcupadas ?? 0;
                     const vagasTotais = tTurma.vagasTotais || 0;
-                    const vagasOcupadasPct = vagasTotais > 0 ? Math.min(100, Math.round((matriculadosCount / vagasTotais) * 100)) : 0;
+                    const { vagasLivres, excedente, vagasOcupadasPct } = calcularStatusVagas(vagasTotais, matriculadosCount);
+                    const diasOrdenados = ordenarDiasTurma(tTurma.slots);
 
                     return (
                       <div
                         key={tTurma.id}
                         className={`group relative overflow-hidden rounded-2xl border transition-all flex flex-col gap-3.5 p-4 ${
-                          (tTurma.tipo === "operacional" || tTurma.atividade?.usoInterno) ? "justify-start" : "justify-between"
+                          ehUsoInterno ? "justify-start" : "justify-between"
                         } ${
                           isSelected
                             ? "border-sky-500 bg-sky-50/30 ring-2 ring-sky-500/20 shadow-xs"
@@ -423,7 +529,7 @@ export default function TurmasPage() {
                         {/* Header: Tag Grupo/Turma, Nome & Status */}
                         <div className="flex items-start justify-between gap-2 pl-7">
                           <div>
-                            <div className="flex items-center gap-1.5 mb-0.5">
+                            <div className="flex items-center gap-1.5 mb-0.5 flex-wrap">
                               <span className="rounded-md bg-sky-100 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-sky-800">
                                 {termoGrupo}
                               </span>
@@ -432,7 +538,7 @@ export default function TurmasPage() {
                                   Exclusiva
                                 </span>
                               )}
-                              {(tTurma.tipo === "operacional" || tTurma.atividade?.usoInterno) && (
+                              {ehUsoInterno && (
                                 <span className="rounded-md bg-zinc-100 px-1.5 py-0.5 text-[9px] font-bold uppercase text-zinc-500">
                                   {tTurma.tipo === "operacional" ? "Operacional" : "Uso Interno"}
                                 </span>
@@ -442,7 +548,7 @@ export default function TurmasPage() {
                               {nomeAdaptado}
                             </Link>
                           </div>
-                          {tTurma.tipo !== "operacional" && !tTurma.atividade?.usoInterno && (
+                          {!ehUsoInterno && (
                             <span className="shrink-0 whitespace-nowrap rounded-xl bg-sky-50 border border-sky-200 px-2.5 py-1 text-xs font-extrabold text-sky-700 shadow-2xs">
                               {vagasTotais} vagas
                             </span>
@@ -468,7 +574,7 @@ export default function TurmasPage() {
                                 <span className="font-medium truncate text-zinc-800">{atividade.nome}</span>
                               </div>
                             )}
-                            {tTurma.tipo !== "operacional" && !tTurma.atividade?.usoInterno && (tTurma.idadeMinima != null && tTurma.idadeMaxima != null) && (
+                            {!ehUsoInterno && tTurma.idadeMinima != null && tTurma.idadeMaxima != null && (
                               <div className="flex items-center gap-1.5 text-zinc-600">
                                 <span className="shrink-0 rounded-md bg-sky-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-sky-700">
                                   Idade
@@ -476,31 +582,25 @@ export default function TurmasPage() {
                                 <span className="font-medium text-zinc-800">{tTurma.idadeMinima} a {tTurma.idadeMaxima} anos</span>
                               </div>
                             )}
-                            {tTurma.tipo !== "operacional" && !tTurma.atividade?.usoInterno && (tTurma.slots ?? []).length > 0 && (() => {
-                              const ORDEM = ["Seg","Ter","Qua","Qui","Sex","Sáb","Dom"];
-                              const dias = [...new Set((tTurma.slots ?? []).map((s: any) => s.dia))].sort(
-                                (a, b) => ORDEM.indexOf(a as string) - ORDEM.indexOf(b as string)
-                              );
-                              return (
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="shrink-0 rounded-md bg-orange-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-orange-700">
-                                    Dias
-                                  </span>
-                                  <div className="flex gap-1 flex-wrap">
-                                    {dias.map((dia) => (
-                                      <span key={dia as string} className="rounded-md bg-zinc-200 px-1.5 py-0.5 text-[9px] font-bold text-zinc-700">
-                                        {dia}
-                                      </span>
-                                    ))}
-                                  </div>
+                            {!ehUsoInterno && diasOrdenados.length > 0 && (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="shrink-0 rounded-md bg-orange-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-orange-700">
+                                  Dias
+                                </span>
+                                <div className="flex gap-1 flex-wrap">
+                                  {diasOrdenados.map((dia) => (
+                                    <span key={dia} className="rounded-md bg-zinc-200 px-1.5 py-0.5 text-[9px] font-bold text-zinc-700">
+                                      {dia}
+                                    </span>
+                                  ))}
                                 </div>
-                              );
-                            })()}
+                              </div>
+                            )}
                           </div>
                         </div>
 
                         {/* Indicadores de Ocupação — apenas para turmas de alunos */}
-                        {tTurma.tipo !== "operacional" && !tTurma.atividade?.usoInterno && (
+                        {!ehUsoInterno && (
                           <div className="flex flex-col gap-1.5 border-t border-zinc-100 pt-2 text-xs">
                             <div className="flex items-center justify-between text-zinc-600">
                               <span className="flex items-center gap-1 font-semibold text-zinc-800">
@@ -512,14 +612,26 @@ export default function TurmasPage() {
                             <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-100">
                               <div className="h-full rounded-full bg-sky-500" style={{ width: `${vagasOcupadasPct}%` }} />
                             </div>
-                            <div className="mt-0.5 flex items-center justify-end text-[11px] text-zinc-500">
-                              <span>{vagasTotais - matriculadosCount} vagas livres</span>
+                            <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-zinc-500">
+                              <span>{vagasLivres} {vagasLivres === 1 ? "vaga livre" : "vagas livres"}</span>
+                              {excedente > 0 && (
+                                <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 border border-amber-200">
+                                  {excedente} acima
+                                </span>
+                              )}
                             </div>
                           </div>
                         )}
 
-                        {/* Botões de Ação: Editar e Excluir (somente se não tiver dependentes) */}
-                        <div className="flex items-center justify-end gap-2 border-t border-zinc-100/60 pt-2.5">
+                        {/* Botões de Ação: Detalhes, Editar e Excluir */}
+                        <div className="flex items-center justify-end gap-2 border-t border-zinc-100/60 pt-2.5 mt-auto">
+                          <Link
+                            href={`/turmas/${tTurma.id}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 transition-colors shadow-2xs"
+                          >
+                            Detalhes
+                          </Link>
+
                           <Link
                             href={`/turmas/${tTurma.id}/editar`}
                             className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-100 transition-colors shadow-2xs"
@@ -560,6 +672,7 @@ export default function TurmasPage() {
                       <th className="px-5 py-3">{t("local", "Núcleo")}</th>
                       <th className="px-5 py-3">{t("atividade", "Atividade")}</th>
                       <th className="px-5 py-3">Idade</th>
+                      <th className="px-5 py-3">Dias</th>
                       <th className="px-5 py-3 text-center">{t("beneficiario", "Matriculados", true)} / Vagas</th>
                       <th className="px-5 py-3">Exclusiva</th>
                       <th className="px-5 py-3 text-right">Ações</th>
@@ -567,12 +680,16 @@ export default function TurmasPage() {
                   </thead>
                   <tbody>
                     {resultado.length === 0 ? (
-                      <tr><td colSpan={8} className="px-5 py-8 text-center text-sm text-zinc-400">Nenhuma {t("turma", "turma").toLowerCase()} encontrada.</td></tr>
+                      <tr><td colSpan={9} className="px-5 py-8 text-center text-sm text-zinc-400">Nenhuma {t("turma", "turma").toLowerCase()} encontrada.</td></tr>
                     ) : resultadoPaginado.map((turmaItem) => {
-                      const nucleo = nucleos.find((n) => n.id === turmaItem.nucleoId);
-                      const atividade = atividades.find((a) => a.id === turmaItem.atividadeId);
-                      const isSelected = selectedIds.includes(turmaItem.id);
+                      const nucleo = nucleoById[turmaItem.nucleoId] ?? turmaItem.nucleo;
+                      const atividade = atividades.find((a) => a.id === turmaItem.atividadeId) || turmaItem.atividade;
+                      const ehUsoInterno = turmaItem.tipo === "operacional" || Boolean(atividade?.usoInterno);
+                      const isSelected = selectedIdsVisiveis.includes(turmaItem.id);
                       const matriculadosCount = turmaItem.vagasOcupadas ?? 0;
+                      const vagasTotais = turmaItem.vagasTotais || 0;
+                      const { vagasLivres, excedente } = calcularStatusVagas(vagasTotais, matriculadosCount);
+                      const diasOrdenados = ordenarDiasTurma(turmaItem.slots);
 
                       return (
                         <tr key={turmaItem.id} className={`border-b border-zinc-100 last:border-0 hover:bg-zinc-50 ${isSelected ? "bg-sky-50/30" : ""}`}>
@@ -585,24 +702,56 @@ export default function TurmasPage() {
                             />
                           </td>
                           <td className="px-5 py-3 font-medium text-zinc-900">
-                            <Link href={`/turmas/${turmaItem.id}`} className="hover:text-sky-600">
-                              {formatarNomeGrupo(turmaItem.nome, t("turma", "Grupo", false, atividade || turmaItem.atividade))}
-                            </Link>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <Link href={`/turmas/${turmaItem.id}`} className="hover:text-sky-600 hover:underline">
+                                {formatarNomeGrupo(turmaItem.nome, t("turma", "Grupo", false, atividade))}
+                              </Link>
+                              {ehUsoInterno && (
+                                <span className="rounded-md bg-zinc-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-zinc-500">
+                                  {turmaItem.tipo === "operacional" ? "Operacional" : "Uso Interno"}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-5 py-3 text-zinc-600">{nucleo?.identificacao ?? "—"}</td>
                           <td className="px-5 py-3 text-zinc-600">{atividade?.nome ?? "—"}</td>
                           <td className="px-5 py-3">
-                            {turmaItem.idadeMinima != null && turmaItem.idadeMaxima != null ? (
+                            {!ehUsoInterno && turmaItem.idadeMinima != null && turmaItem.idadeMaxima != null ? (
                               <Badge tone="sky">{turmaItem.idadeMinima} a {turmaItem.idadeMaxima} anos</Badge>
                             ) : (
                               <span className="text-zinc-400">—</span>
                             )}
                           </td>
-                          <td className="px-5 py-3 text-center font-semibold text-sky-700">
-                            {(turmaItem.tipo === "operacional" || turmaItem.atividade?.usoInterno) ? (
+                          <td className="px-5 py-3">
+                            {!ehUsoInterno && diasOrdenados.length > 0 ? (
+                              <div className="flex flex-wrap gap-1">
+                                {diasOrdenados.map((dia) => (
+                                  <span key={dia} className="rounded-md bg-zinc-200/80 px-1.5 py-0.5 text-[10px] font-bold text-zinc-700">
+                                    {dia}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-zinc-400">—</span>
+                            )}
+                          </td>
+                          <td className="px-5 py-3 text-center">
+                            {ehUsoInterno ? (
                               <span className="text-zinc-400">—</span>
                             ) : (
-                              <>{matriculadosCount} / {turmaItem.vagasTotais || 0}</>
+                              <div className="inline-flex flex-col items-center gap-0.5">
+                                <span className="font-semibold text-sky-700">
+                                  {matriculadosCount} / {vagasTotais}
+                                </span>
+                                <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
+                                  <span>{vagasLivres} {vagasLivres === 1 ? "livre" : "livres"}</span>
+                                  {excedente > 0 && (
+                                    <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 border border-amber-200">
+                                      {excedente} acima
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
                             )}
                           </td>
                           <td className="px-5 py-3">
@@ -610,6 +759,13 @@ export default function TurmasPage() {
                           </td>
                           <td className="px-5 py-3 text-right">
                             <div className="flex items-center justify-end gap-2">
+                              <Link
+                                href={`/turmas/${turmaItem.id}`}
+                                className="text-xs font-semibold text-zinc-700 hover:text-sky-600 hover:underline"
+                              >
+                                Detalhes
+                              </Link>
+                              <span className="text-zinc-300">|</span>
                               <Link
                                 href={`/turmas/${turmaItem.id}/editar`}
                                 className="text-xs font-semibold text-sky-600 hover:underline"
@@ -683,22 +839,12 @@ export default function TurmasPage() {
       )}
 
       <BulkActionsBar
-        selectedCount={selectedIds.length}
+        selectedCount={selectedIdsVisiveis.length}
         totalCount={resultado.length}
         allSelected={allSelected}
         onSelectAll={toggleSelectAll}
         onClearSelection={() => setSelectedIds([])}
       >
-        <button
-          type="button"
-          onClick={duplicarTurmas}
-          disabled={processando}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white transition-all shadow-xs disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Copy className="h-3.5 w-3.5" />
-          <span>Duplicar</span>
-        </button>
-
         <button
           type="button"
           onClick={() => setModalVagas(true)}
@@ -711,7 +857,7 @@ export default function TurmasPage() {
 
         <button
           type="button"
-          onClick={() => alert(`Exportando ${selectedIds.length} ${t("turma", "turma", selectedIds.length > 1).toLowerCase()}...`)}
+          onClick={exportarSelecionadosCsv}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
           <Download className="h-3.5 w-3.5" />
@@ -724,7 +870,7 @@ export default function TurmasPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
             <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-100 mb-2">
-              Ajustar Vagas em {selectedIds.length} {t("turma", "Turma", selectedIds.length > 1)}
+              Ajustar Vagas em {selectedIdsVisiveis.length} {t("turma", "Turma", selectedIdsVisiveis.length > 1)}
             </h3>
             <p className="text-xs text-zinc-500 mb-4">
               Digite a quantidade de vagas a somar ou subtrair (ex: 5 para adicionar 5 vagas, -2 para remover 2 vagas).
