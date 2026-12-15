@@ -17,6 +17,14 @@ export function calcularIdade(dataNascimento: string): number {
   return idade;
 }
 
+/** Formata idade em anos retornando fallback seguro quando a data é ausente ou inválida. */
+export function formatarIdadeSegura(dataNascimento?: string, fallback = "—"): string {
+  if (!dataNascimento) return fallback;
+  const idade = calcularIdade(dataNascimento);
+  if (Number.isNaN(idade) || idade < 0) return fallback;
+  return `${idade} anos`;
+}
+
 export function formatarData(data: string | Date | null | undefined, incluirHora = false): string {
   if (!data) return "";
   const d = typeof data === "string" ? new Date(data) : data;

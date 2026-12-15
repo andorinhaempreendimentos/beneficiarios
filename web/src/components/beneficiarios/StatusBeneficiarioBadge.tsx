@@ -16,26 +16,31 @@ import { useToast } from "@/components/providers/ToastProvider";
 interface StatusBeneficiarioBadgeProps {
   beneficiarioId: string;
   statusAtual?: string | null;
+  disabled?: boolean;
   onStatusChange?: (novoStatus: StatusBeneficiario) => void;
 }
 
 export function StatusBeneficiarioBadge({
   beneficiarioId,
   statusAtual,
+  disabled = false,
   onStatusChange,
 }: StatusBeneficiarioBadgeProps) {
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [statusState, setStatusState] = useState<StatusBeneficiario>(
-    normalizarStatusBeneficiario(statusAtual)
-  );
+  const [overrideStatus, setOverrideStatus] = useState<{
+    paraBase: string | null | undefined;
+    valor: StatusBeneficiario;
+  } | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    setStatusState(normalizarStatusBeneficiario(statusAtual));
-  }, [statusAtual]);
+  const baseStatus = normalizarStatusBeneficiario(statusAtual);
+  const statusState =
+    overrideStatus && overrideStatus.paraBase === statusAtual
+      ? overrideStatus.valor
+      : baseStatus;
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -51,17 +56,18 @@ export function StatusBeneficiarioBadge({
     setOpen(false);
     if (novoStatus === statusState) return;
 
-    const statusAntigo = statusState;
-    setStatusState(novoStatus);
+    const anterior = overrideStatus;
+    setOverrideStatus({ paraBase: statusAtual, valor: novoStatus });
     setLoading(true);
 
     try {
       await beneficiariosApi.update(beneficiarioId, { status: novoStatus });
       toast.success(`Status alterado para ${statusBeneficiarioLabel[novoStatus]}!`);
       if (onStatusChange) onStatusChange(novoStatus);
-    } catch (err: any) {
-      setStatusState(statusAntigo);
-      toast.error(err?.message || "Erro ao alterar status do beneficiário.");
+    } catch (err: unknown) {
+      setOverrideStatus(anterior);
+      const msg = err instanceof Error ? err.message : "Erro ao alterar status do beneficiário.";
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -69,6 +75,10 @@ export function StatusBeneficiarioBadge({
 
   const tone = statusBeneficiarioTone[statusState];
   const label = statusBeneficiarioLabel[statusState];
+
+  if (disabled) {
+    return <Badge tone={tone}>{label}</Badge>;
+  }
 
   return (
     <div className="relative inline-block text-left" ref={containerRef}>

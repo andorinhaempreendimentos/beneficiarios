@@ -850,9 +850,13 @@ function parseSexoDisplay(s: string | null | undefined): string {
 
 function mapBeneficiario(r: any): BeneficiarioApi {
   const vinculosRaw = r.beneficiario_grupos ?? r.beneficiario_turmas ?? [];
-  const vinculosList = vinculosRaw.filter(
-    (bt: any) => (!bt?.status || bt.status === 'ativo') && !bt?.deleted_at
-  );
+  const vinculosList = vinculosRaw.filter((bt: any) => {
+    if (bt?.deleted_at) return false;
+    if (bt?.status && bt.status !== 'ativo') return false;
+    const grupo = bt.grupos || bt.turmas;
+    if (grupo?.deleted_at) return false;
+    return true;
+  });
   const turmasInfo = vinculosList.map((bt: any) => {
     const t = bt.grupos || bt.turmas;
     return {
@@ -2948,141 +2952,230 @@ function toTurmaRow(b: Record<string, unknown>): any {
 // ── Beneficiários ────────────────────────────────────────────────────────
 
 function dataNascimentoMaxima(idadeMinima: number): string {
-  const d = new Date();
-  d.setFullYear(d.getFullYear() - idadeMinima);
+  const [ano, mes, dia] = getDataHojeBrasil().split('-').map(Number);
+  const d = new Date(Date.UTC(ano - idadeMinima, mes - 1, dia));
   return d.toISOString().slice(0, 10);
 }
 
 function dataNascimentoMinima(idadeMaxima: number): string {
-  const d = new Date();
-  d.setFullYear(d.getFullYear() - idadeMaxima - 1);
-  d.setDate(d.getDate() + 1);
+  const [ano, mes, dia] = getDataHojeBrasil().split('-').map(Number);
+  const d = new Date(Date.UTC(ano - idadeMaxima - 1, mes - 1, dia + 1));
   return d.toISOString().slice(0, 10);
+}
+
+function buildCpfWildcard(digitos: string): string {
+  const partes: string[] = [];
+  for (let i = 0; i < digitos.length && i < 11; i += 3) {
+    partes.push(digitos.slice(i, i + 3));
+  }
+  return partes.join('%');
+}
+
+function buildCpfOrClauses(rawTerm: string): string[] {
+  const termo = rawTerm.trim().replace(/[,()*%\\]/g, '').trim();
+  if (!termo) return [];
+  const clauses = new Set<string>([
+    `cpf.ilike.%${termo}%`,
+    `cpf_responsavel.ilike.%${termo}%`,
+  ]);
+  const digitos = termo.replace(/\D/g, '');
+  if (digitos.length >= 3) {
+    clauses.add(`cpf.ilike.%${digitos}%`);
+    clauses.add(`cpf_responsavel.ilike.%${digitos}%`);
+    if (digitos.length >= 4) {
+      const curinga = buildCpfWildcard(digitos);
+      clauses.add(`cpf.ilike.%${curinga}%`);
+      clauses.add(`cpf_responsavel.ilike.%${curinga}%`);
+    }
+    if (digitos.length === 11) {
+      const cpfFmt = `${digitos.slice(0, 3)}.${digitos.slice(3, 6)}.${digitos.slice(6, 9)}-${digitos.slice(9, 11)}`;
+      clauses.add(`cpf.ilike.%${cpfFmt}%`);
+      clauses.add(`cpf_responsavel.ilike.%${cpfFmt}%`);
+    }
+  }
+  return Array.from(clauses);
+}
+
+async function resolverBeneficiarioIdsFiltro(
+  sb: Awaited<ReturnType<typeof getSupabase>>,
+  p?: QP,
+): Promise<{ ids: string[] | null; vazio: boolean }> {
+  if (p?.turmaId || p?.grupoId) {
+    const gid = String(p?.turmaId || p?.grupoId);
+    const vinculos = await fetchAllInBatches<{ beneficiario_id: string }>((from, to) =>
+      sb
+        .from('beneficiario_grupos')
+        .select('beneficiario_id')
+        .eq('grupo_id', gid)
+        .eq('status', 'ativo')
+        .is('deleted_at', null)
+        .order('id', { ascending: true })
+        .range(from, to),
+    );
+    const ids = Array.from(new Set(vinculos.map((v) => v.beneficiario_id).filter(Boolean)));
+    return { ids, vazio: ids.length === 0 };
+  }
+
+  if (p?.atividadeId) {
+    const { data: turmas, error: eT } = await sb
+      .from('grupos')
+      .select('id')
+      .eq('atividade_id', String(p.atividadeId))
+      .is('deleted_at', null);
+    if (eT) throw eT;
+    const turmaIds = (turmas ?? []).map((t) => t.id);
+    if (turmaIds.length === 0) return { ids: [], vazio: true };
+    const vinculos = await fetchAllInBatches<{ beneficiario_id: string }>((from, to) =>
+      sb
+        .from('beneficiario_grupos')
+        .select('beneficiario_id')
+        .in('grupo_id', turmaIds)
+        .eq('status', 'ativo')
+        .is('deleted_at', null)
+        .order('id', { ascending: true })
+        .range(from, to),
+    );
+    const ids = Array.from(new Set(vinculos.map((v) => v.beneficiario_id).filter(Boolean)));
+    return { ids, vazio: ids.length === 0 };
+  }
+
+  return { ids: null, vazio: false };
+}
+
+function aplicarFiltrosBeneficiario<TQuery extends {
+  ilike: (col: string, val: string) => TQuery;
+  eq: (col: string, val: string) => TQuery;
+  in: (col: string, vals: string[]) => TQuery;
+  lte: (col: string, val: string) => TQuery;
+  gte: (col: string, val: string) => TQuery;
+  or: (filters: string) => TQuery;
+}>(
+  q: TQuery,
+  p: QP | undefined,
+  beneficiarioIds: string[] | null,
+): { query: TQuery; vazio: boolean } {
+  let atual = q;
+
+  if (typeof p?.nome === 'string' && p.nome.trim()) {
+    const termoNome = p.nome.trim().replace(/[,()*%\\]/g, '').trim();
+    if (termoNome) {
+      const orClauses = [
+        `nome_completo.ilike.%${termoNome}%`,
+        `nome_social.ilike.%${termoNome}%`,
+        `matricula.ilike.%${termoNome}%`,
+      ];
+      const digitos = termoNome.replace(/\D/g, '');
+      if (digitos.length >= 3) {
+        orClauses.push(...buildCpfOrClauses(termoNome));
+      }
+      atual = atual.or(Array.from(new Set(orClauses)).join(','));
+    }
+  }
+
+  if (typeof p?.matricula === 'string' && p.matricula.trim()) {
+    const mat = p.matricula.trim().replace(/[%\\]/g, '');
+    if (mat) atual = atual.ilike('matricula', `%${mat}%`);
+  }
+
+  if (typeof p?.cpf === 'string' && p.cpf.trim()) {
+    const cpfClauses = buildCpfOrClauses(p.cpf);
+    if (cpfClauses.length > 0) {
+      atual = atual.or(cpfClauses.join(','));
+    }
+  }
+
+  if (p?.status) atual = atual.eq('status', String(p.status));
+  if (p?.tipoMatricula) atual = atual.eq('tipo_matricula', String(p.tipoMatricula));
+  if (p?.nucleoId) atual = atual.eq('nucleo_id', String(p.nucleoId));
+  if (Array.isArray(p?.nucleoIds)) {
+    const idsNucleos = p.nucleoIds.filter((id): id is string => typeof id === 'string' && id.length > 0);
+    if (idsNucleos.length === 0) return { query: atual, vazio: true };
+    atual = atual.in('nucleo_id', idsNucleos);
+  }
+  if (beneficiarioIds) atual = atual.in('id', beneficiarioIds);
+
+  const idadeMin = num(p?.idadeMin);
+  const idadeMax = num(p?.idadeMax);
+  if (idadeMin !== undefined) atual = atual.lte('data_nascimento', dataNascimentoMaxima(idadeMin));
+  if (idadeMax !== undefined) atual = atual.gte('data_nascimento', dataNascimentoMinima(idadeMax));
+
+  return { query: atual, vazio: false };
 }
 
 export const beneficiariosApi = {
   async list(p?: QP): Promise<Paginated<BeneficiarioApi>> {
     const sb = await getSupabase();
     const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
-    let beneficiarioIds: string[] | null = null;
-    if (p?.turmaId || (p as any)?.grupoId) {
-      const gid = String(p?.turmaId || (p as any)?.grupoId);
-      const { data: vinculos, error: eV } = await sb
-        .from('beneficiario_grupos')
-        .select('beneficiario_id')
-        .eq('grupo_id', gid)
-        .eq('status', 'ativo')
-        .is('deleted_at', null);
-      if (eV) throw eV;
-      beneficiarioIds = Array.from(new Set((vinculos ?? []).map((v) => v.beneficiario_id)));
-      if (beneficiarioIds.length === 0) return { data: [], total: 0, page, limit };
-    } else if (p?.atividadeId) {
-      const { data: turmas, error: eT } = await sb.from('grupos').select('id').eq('atividade_id', String(p.atividadeId));
-      if (eT) throw eT;
-      const turmaIds = (turmas ?? []).map((t) => t.id);
-      const { data: vinculos, error: eV } = await sb
-        .from('beneficiario_grupos')
-        .select('beneficiario_id')
-        .in('grupo_id', turmaIds.length ? turmaIds : ['00000000-0000-0000-0000-000000000000'])
-        .eq('status', 'ativo')
-        .is('deleted_at', null);
-      if (eV) throw eV;
-      beneficiarioIds = Array.from(new Set((vinculos ?? []).map((v) => v.beneficiario_id)));
-      if (beneficiarioIds.length === 0) return { data: [], total: 0, page, limit };
-    }
+    const resIds = await resolverBeneficiarioIdsFiltro(sb, p);
+    if (resIds.vazio) return { data: [], total: 0, page, limit };
+
     const BENEFICIARIO_FULL_SELECT = '*, nucleos(*), beneficiario_grupos(*, grupos(*, nucleos(*), atividades(*)))';
-    let q = sb.from('beneficiarios').select(BENEFICIARIO_FULL_SELECT, { count: 'exact' }).is('deleted_at', null);
-    if (p?.nome) q = q.ilike('nome_completo', `%${p.nome}%`);
-    if (p?.matricula) q = q.ilike('matricula', `%${p.matricula}%`);
-    if (p?.cpf) q = q.ilike('cpf', `%${p.cpf}%`);
-    if (p?.status) q = q.eq('status', String(p.status));
-    if (p?.tipoMatricula) q = q.eq('tipo_matricula', String(p.tipoMatricula));
-    if (p?.nucleoId) q = q.eq('nucleo_id', String(p.nucleoId));
-    if (p?.nucleoIds && Array.isArray(p.nucleoIds) && p.nucleoIds.length > 0) q = q.in('nucleo_id', p.nucleoIds as string[]);
-    if (beneficiarioIds) q = q.in('id', beneficiarioIds);
-    const idadeMin = num(p?.idadeMin);
-    const idadeMax = num(p?.idadeMax);
-    if (idadeMin !== undefined) q = q.lte('data_nascimento', dataNascimentoMaxima(idadeMin));
-    if (idadeMax !== undefined) q = q.gte('data_nascimento', dataNascimentoMinima(idadeMax));
-    
-    let { data, count, error } = await q.order('created_at', { ascending: false }).range(from, to);
-    if (error) {
-      console.warn('[beneficiariosApi.list fallback]', error.message);
-      let qFallback = sb.from('beneficiarios').select('*', { count: 'exact' }).is('deleted_at', null);
-      if (p?.nome) qFallback = qFallback.ilike('nome_completo', `%${p.nome}%`);
-      if (p?.matricula) qFallback = qFallback.ilike('matricula', `%${p.matricula}%`);
-      if (p?.cpf) qFallback = qFallback.ilike('cpf', `%${p.cpf}%`);
-      if (p?.status) qFallback = qFallback.eq('status', String(p.status));
-      if (p?.tipoMatricula) qFallback = qFallback.eq('tipo_matricula', String(p.tipoMatricula));
-      if (p?.nucleoId) qFallback = qFallback.eq('nucleo_id', String(p.nucleoId));
-      if (p?.nucleoIds && Array.isArray(p.nucleoIds) && p.nucleoIds.length > 0) qFallback = qFallback.in('nucleo_id', p.nucleoIds as string[]);
-      if (beneficiarioIds) qFallback = qFallback.in('id', beneficiarioIds);
-      if (idadeMin !== undefined) qFallback = qFallback.lte('data_nascimento', dataNascimentoMaxima(idadeMin));
-      if (idadeMax !== undefined) qFallback = qFallback.gte('data_nascimento', dataNascimentoMinima(idadeMax));
-      const resFallback = await qFallback.order('created_at', { ascending: false }).range(from, to);
-      if (resFallback.error) throw resFallback.error;
-      data = resFallback.data as any;
-      count = resFallback.count;
-    }
+    const baseQ = sb.from('beneficiarios').select(BENEFICIARIO_FULL_SELECT, { count: 'exact' }).is('deleted_at', null);
+    const filtered = aplicarFiltrosBeneficiario(baseQ, p, resIds.ids);
+    if (filtered.vazio) return { data: [], total: 0, page, limit };
+
+    const { data, count, error } = await filtered.query
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to);
+    if (error) throw error;
     return { data: (data ?? []).map(mapBeneficiario), total: count ?? 0, page, limit };
+  },
+  async resumo(p?: Omit<QP, 'page' | 'limit' | 'status'>): Promise<{
+    total: number;
+    ativos: number;
+    pendentes: number;
+    inativos: number;
+  }> {
+    const sb = await getSupabase();
+    const resIds = await resolverBeneficiarioIdsFiltro(sb, p);
+    if (resIds.vazio) return { total: 0, ativos: 0, pendentes: 0, inativos: 0 };
+
+    const contarStatus = async (status?: string): Promise<number> => {
+      const baseQ = sb.from('beneficiarios').select('id', { count: 'exact', head: true }).is('deleted_at', null);
+      const filtered = aplicarFiltrosBeneficiario(baseQ, status ? { ...p, status } : p, resIds.ids);
+      if (filtered.vazio) return 0;
+      const { count, error } = await filtered.query;
+      if (error) throw error;
+      return count ?? 0;
+    };
+
+    const [total, ativos, pendentes, inativos] = await Promise.all([
+      contarStatus(),
+      contarStatus('ativo'),
+      contarStatus('pendente'),
+      contarStatus('inativo'),
+    ]);
+    return { total, ativos, pendentes, inativos };
   },
   async listAll(p?: Omit<QP, 'page' | 'limit'>): Promise<BeneficiarioApi[]> {
     const sb = await getSupabase();
-    let beneficiarioIds: string[] | null = null;
-    if (p?.turmaId || (p as any)?.grupoId) {
-      const gid = String(p?.turmaId || (p as any)?.grupoId);
-      const vinculos = await fetchAllInBatches((from, to) =>
-        sb
-          .from('beneficiario_grupos')
-          .select('beneficiario_id')
-          .eq('grupo_id', gid)
-          .eq('status', 'ativo')
-          .is('deleted_at', null)
-          .range(from, to)
-      );
-      beneficiarioIds = Array.from(new Set(vinculos.map((v: any) => v.beneficiario_id)));
-      if (beneficiarioIds.length === 0) return [];
-    } else if (p?.atividadeId) {
-      const { data: turmas, error: eT } = await sb.from('grupos').select('id').eq('atividade_id', String(p.atividadeId));
-      if (eT) throw eT;
-      const turmaIds = (turmas ?? []).map((t) => t.id);
-      const vinculos = await fetchAllInBatches((from, to) =>
-        sb
-          .from('beneficiario_grupos')
-          .select('beneficiario_id')
-          .in('grupo_id', turmaIds.length ? turmaIds : ['00000000-0000-0000-0000-000000000000'])
-          .eq('status', 'ativo')
-          .is('deleted_at', null)
-          .range(from, to)
-      );
-      beneficiarioIds = Array.from(new Set(vinculos.map((v: any) => v.beneficiario_id)));
-      if (beneficiarioIds.length === 0) return [];
-    }
+    const resIds = await resolverBeneficiarioIdsFiltro(sb, p);
+    if (resIds.vazio) return [];
 
     const BENEFICIARIO_FULL_SELECT = '*, nucleos(*), beneficiario_grupos(*, grupos(*, nucleos(*), atividades(*)))';
 
     const buildQuery = (selectStr: string, from: number, to: number) => {
-      let q = sb.from('beneficiarios').select(selectStr).is('deleted_at', null);
-      if (p?.nome) q = q.ilike('nome_completo', `%${p.nome}%`);
-      if (p?.matricula) q = q.ilike('matricula', `%${p.matricula}%`);
-      if (p?.cpf) q = q.ilike('cpf', `%${p.cpf}%`);
-      if (p?.status) q = q.eq('status', String(p.status));
-      if (p?.tipoMatricula) q = q.eq('tipo_matricula', String(p.tipoMatricula));
-      if (p?.nucleoId) q = q.eq('nucleo_id', String(p.nucleoId));
-      if (p?.nucleoIds && Array.isArray(p.nucleoIds) && p.nucleoIds.length > 0) q = q.in('nucleo_id', p.nucleoIds as string[]);
-      if (beneficiarioIds) q = q.in('id', beneficiarioIds);
-      const idadeMin = num(p?.idadeMin);
-      const idadeMax = num(p?.idadeMax);
-      if (idadeMin !== undefined) q = q.lte('data_nascimento', dataNascimentoMaxima(idadeMin));
-      if (idadeMax !== undefined) q = q.gte('data_nascimento', dataNascimentoMinima(idadeMax));
-      return q.order('nome_completo', { ascending: true }).range(from, to);
+      const baseQ = sb.from('beneficiarios').select(selectStr).is('deleted_at', null);
+      return aplicarFiltrosBeneficiario(baseQ, p, resIds.ids)
+        .query.order('nome_completo', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to);
     };
+
+    const probe = aplicarFiltrosBeneficiario(
+      sb.from('beneficiarios').select('id').is('deleted_at', null),
+      p,
+      resIds.ids,
+    );
+    if (probe.vazio) return [];
 
     try {
       const data = await fetchAllInBatches((from, to) => buildQuery(BENEFICIARIO_FULL_SELECT, from, to));
       return data.map(mapBeneficiario);
-    } catch (err: any) {
-      console.warn('[beneficiariosApi.listAll fallback]', err?.message);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      console.warn('[beneficiariosApi.listAll fallback]', msg);
       const dataFallback = await fetchAllInBatches((from, to) => buildQuery('*', from, to));
       return dataFallback.map(mapBeneficiario);
     }
@@ -3090,12 +3183,13 @@ export const beneficiariosApi = {
   async get(id: string): Promise<BeneficiarioApi> {
     const sb = await getSupabase();
     const BENEFICIARIO_FULL_SELECT = '*, nucleos(*), beneficiario_grupos(*, grupos(*, nucleos(*), atividades(*)))';
-    let { data, error } = await sb.from('beneficiarios').select(BENEFICIARIO_FULL_SELECT).eq('id', id).single();
-    if (error) {
-      const resFallback = await sb.from('beneficiarios').select('*').eq('id', id).single();
-      if (resFallback.error) throw resFallback.error;
-      data = resFallback.data as any;
-    }
+    const { data, error } = await sb
+      .from('beneficiarios')
+      .select(BENEFICIARIO_FULL_SELECT)
+      .eq('id', id)
+      .is('deleted_at', null)
+      .single();
+    if (error) throw error;
     return mapBeneficiario(data);
   },
   async create(body: Record<string, unknown>): Promise<BeneficiarioApi> {
@@ -3106,7 +3200,14 @@ export const beneficiariosApi = {
   },
   async update(id: string, body: Record<string, unknown>): Promise<BeneficiarioApi> {
     const sb = createClient();
-    const { data, error } = await sb.from('beneficiarios').update(toBeneficiarioRow(body)).eq('id', id).select('*').single();
+    const patch = toBeneficiarioUpdateRow(body);
+    const { data, error } = await sb
+      .from('beneficiarios')
+      .update(patch)
+      .eq('id', id)
+      .is('deleted_at', null)
+      .select('*')
+      .single();
     if (error) throw error;
     return mapBeneficiario(data);
   },
@@ -3199,6 +3300,102 @@ function toBeneficiarioRow(b: Record<string, unknown>): Database['public']['Tabl
     origem: (b.origem as string) || 'interna',
     anamnese_dados: (b.anamneseDados as any) ?? {},
   };
+}
+
+function toBeneficiarioUpdateRow(
+  b: Record<string, unknown>,
+): Database['public']['Tables']['beneficiarios']['Update'] {
+  const row: Database['public']['Tables']['beneficiarios']['Update'] = {};
+  const strOrNull = (val: unknown): string | null => {
+    const s = typeof val === 'string' ? val.trim() : val == null ? '' : String(val).trim();
+    return s ? s : null;
+  };
+  const tem = (key: string) => key in b && b[key] !== undefined;
+
+  const stringFields: Array<[string, keyof Database['public']['Tables']['beneficiarios']['Update']]> = [
+    ['nomeSocial', 'nome_social'],
+    ['tipoPcd', 'tipo_pcd'],
+    ['celular', 'celular'],
+    ['celularResponsavel', 'celular_responsavel'],
+    ['cep', 'cep'],
+    ['logradouro', 'logradouro'],
+    ['numero', 'numero'],
+    ['complemento', 'complemento'],
+    ['bairro', 'bairro'],
+    ['cidade', 'cidade'],
+    ['estado', 'estado'],
+    ['cpf', 'cpf'],
+    ['rg', 'rg'],
+    ['ufExpedidor', 'uf_expedidor'],
+    ['numeroNis', 'numero_nis'],
+    ['fotoUrl', 'foto_url'],
+    ['nomeResponsavel', 'nome_responsavel'],
+    ['cpfResponsavel', 'cpf_responsavel'],
+    ['rgResponsavel', 'rg_responsavel'],
+    ['emailResponsavel', 'email_responsavel'],
+    ['nomeMae', 'nome_mae'],
+    ['nomePai', 'nome_pai'],
+    ['moraCom', 'mora_com'],
+    ['raca', 'raca'],
+    ['email', 'email'],
+    ['telefoneResidencial', 'telefone_residencial'],
+    ['comorbidades', 'comorbidades'],
+    ['nivelEscolaridade', 'nivel_escolaridade'],
+    ['ocupacaoAtual', 'ocupacao_atual'],
+    ['situacaoMoradia', 'situacao_moradia'],
+    ['beneficioSocioassistencial', 'beneficio_socioassistencial'],
+    ['pessoasEmCasa', 'pessoas_em_casa'],
+    ['razoesInscricao', 'razoes_inscricao'],
+    ['observacoes', 'observacoes'],
+    ['tamanhoUniforme', 'tamanho_uniforme'],
+    ['redeEnsino', 'rede_ensino'],
+    ['nomeEscola', 'nome_escola'],
+    ['serie', 'serie'],
+    ['turmaEscolar', 'turma_escolar'],
+    ['codigoAtleta', 'codigo_atleta'],
+  ];
+
+  for (const [src, dst] of stringFields) {
+    if (tem(src)) {
+      (row as Record<string, unknown>)[dst] = strOrNull(b[src]);
+    }
+  }
+
+  if (tem('matricula') && typeof b.matricula === 'string' && b.matricula.trim()) {
+    row.matricula = b.matricula.trim();
+  }
+  if (tem('nomeCompleto') && typeof b.nomeCompleto === 'string') {
+    row.nome_completo = b.nomeCompleto.trim();
+  }
+  if (tem('dataNascimento') && typeof b.dataNascimento === 'string') {
+    row.data_nascimento = b.dataNascimento;
+  }
+  if (tem('sexo')) row.sexo = parseSexoDb(b.sexo);
+  if (tem('pcd')) {
+    row.pcd = b.pcd === true || b.pcd === 'true' || b.pcd === 'Sim';
+  }
+  if (tem('nucleoId')) row.nucleo_id = uuidOrNull(b.nucleoId);
+  if (tem('status') && typeof b.status === 'string') row.status = b.status;
+  if (tem('tipoMatricula') && typeof b.tipoMatricula === 'string') row.tipo_matricula = b.tipoMatricula;
+  if (tem('orgaoExpedidor') || tem('orgaoEmissor')) {
+    row.orgao_expedidor = strOrNull(b.orgaoExpedidor ?? b.orgaoEmissor);
+  }
+  if (tem('uniformeEntregue')) {
+    row.uniforme_entregue =
+      b.uniformeEntregue === true || b.uniformeEntregue === 'true' || b.uniformeEntregue === 'Sim';
+  }
+  if (tem('turnoEscolar') || tem('turno')) {
+    row.turno_escolar = strOrNull(b.turnoEscolar ?? b.turno);
+  }
+  if (tem('segmentoEscolar') || tem('segmento')) {
+    row.segmento_escolar = strOrNull(b.segmentoEscolar ?? b.segmento);
+  }
+  if (tem('origem') && typeof b.origem === 'string') row.origem = b.origem;
+  if (tem('anamneseDados')) {
+    row.anamnese_dados = (b.anamneseDados as Database['public']['Tables']['beneficiarios']['Update']['anamnese_dados']) ?? {};
+  }
+
+  return row;
 }
 
 export type TipoAlocacaoFuncao = 'admin_geral' | 'admin_nucleo' | 'operacional_geral' | 'operacional_nucleo';
