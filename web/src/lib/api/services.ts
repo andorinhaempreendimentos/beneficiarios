@@ -5254,23 +5254,18 @@ export const faixasEtariasApi = {
     const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
     let q = (sb.from('faixas_etarias' as any) as any).select('*', { count: 'exact' });
     if (p?.nome) q = q.ilike('nome', '%' + String(p.nome) + '%');
-    const { data, count, error } = await q.order('idade_minima', { ascending: true }).range(from, to);
-    if (error) {
-      // Fallback para categoria_turmas se necessário
-      const resFallback = await sb.from('categoria_turmas' as any).select('*', { count: 'exact' }).order('idade_minima', { ascending: true }).range(from, to);
-      if (resFallback.error) throw error;
-      return { data: (resFallback.data ?? []).map(mapFaixaEtaria), total: resFallback.count ?? 0, page, limit };
-    }
+    const { data, count, error } = await q
+      .order('idade_minima', { ascending: true })
+      .order('idade_maxima', { ascending: true })
+      .order('nome', { ascending: true })
+      .range(from, to);
+    if (error) throw error;
     return { data: (data ?? []).map(mapFaixaEtaria), total: count ?? 0, page, limit };
   },
   async get(id: string): Promise<FaixaEtariaApi> {
     const sb = await getSupabase();
-    let { data, error } = await (sb.from('faixas_etarias' as any) as any).select('*').eq('id', id).single();
-    if (error) {
-      const res = await (sb.from('categoria_turmas' as any) as any).select('*').eq('id', id).single();
-      if (res.error) throw error;
-      data = res.data;
-    }
+    const { data, error } = await (sb.from('faixas_etarias' as any) as any).select('*').eq('id', id).single();
+    if (error) throw error;
     return mapFaixaEtaria(data);
   },
   async create(body: { nome: string; sigla: string; idadeMinima: number; idadeMaxima: number }): Promise<void> {
