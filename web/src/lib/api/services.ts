@@ -984,15 +984,21 @@ function mapPerfil(r: any): PerfilApi {
 
 function mapExecucaoSessao(r: any): ExecucaoSessaoApi {
   const gid = r.grupo_id || r.turma_id;
+  const grupoRaw = Array.isArray(r.grupos) ? r.grupos[0] : r.grupos;
+  const nucleoRaw = Array.isArray(grupoRaw?.nucleos) ? grupoRaw?.nucleos[0] : grupoRaw?.nucleos;
+  const funcRaw = Array.isArray(r.funcionarios) ? r.funcionarios[0] : r.funcionarios;
+
   return {
     id: r.id,
     grupoId: gid,
     turmaId: gid,
-    nucleoId: r.nucleo_id ?? undefined,
+    turmaNome: grupoRaw?.nome ?? undefined,
+    nucleoId: r.nucleo_id ?? grupoRaw?.nucleo_id ?? undefined,
+    nucleoNome: nucleoRaw?.identificacao ?? undefined,
     sessaoId: r.sessao_id ?? undefined,
     atividadeId: r.atividade_id ?? undefined,
     professorId: r.professor_id,
-    professorNome: r.funcionarios?.nome_completo ?? r.professor_nome ?? undefined,
+    professorNome: funcRaw?.nome_completo ?? r.professor_nome ?? undefined,
     data: r.data,
     horaInicioPrevista: r.hora_inicio_prevista,
     horaFimPrevista: r.hora_fim_prevista,
@@ -4961,6 +4967,52 @@ export const areaProfessorApi = {
 
 export const professoresApi = areaProfessorApi;
 
+interface ExecucaoSessaoFiltro {
+  turmaId?: string;
+  grupoId?: string;
+  professorId?: string;
+  nucleoId?: string;
+  nucleoIds?: string[];
+  status?: string;
+  data?: string;
+  dataInicio?: string;
+  dataFim?: string;
+}
+
+function buildExecucaoSessaoFilter<TQuery extends {
+  eq: (col: string, val: string) => TQuery;
+  in: (col: string, vals: string[]) => TQuery;
+  gte: (col: string, val: string) => TQuery;
+  lte: (col: string, val: string) => TQuery;
+  or: (filters: string) => TQuery;
+}>(q: TQuery, p?: ExecucaoSessaoFiltro): { query: TQuery; vazio: boolean } {
+  let atual = q;
+  const targetId = p?.grupoId || p?.turmaId;
+  if (targetId) atual = atual.eq('grupo_id', targetId);
+  if (p?.professorId) atual = atual.eq('professor_id', p.professorId);
+
+  if (p?.nucleoId) {
+    atual = atual.eq('grupos.nucleo_id', p.nucleoId);
+  } else if (Array.isArray(p?.nucleoIds)) {
+    if (p.nucleoIds.length === 0) return { query: atual, vazio: true };
+    atual = atual.in('grupos.nucleo_id', p.nucleoIds);
+  }
+
+  if (p?.status) {
+    if (p.status === 'pendente_aprovacao') {
+      atual = atual.or('status.eq.pendente_aprovacao,status_aprovacao.eq.pendente_aprovacao');
+    } else {
+      atual = atual.eq('status', p.status);
+    }
+  }
+
+  if (p?.data) atual = atual.eq('data', p.data);
+  if (p?.dataInicio) atual = atual.gte('data', p.dataInicio);
+  if (p?.dataFim) atual = atual.lte('data', p.dataFim);
+
+  return { query: atual, vazio: false };
+}
+
 export const execucoesSessaoApi = {
   async iniciarSessao(params: {
     turmaId: string;
@@ -5371,6 +5423,117 @@ export const execucoesSessaoApi = {
       data = res.data;
     }
     return (data ?? []).map(mapExecucaoSessao);
+  },
+
+  async listPaginated(p?: {
+    turmaId?: string;
+    grupoId?: string;
+    professorId?: string;
+    nucleoId?: string;
+    nucleoIds?: string[];
+    status?: string;
+    data?: string;
+    dataInicio?: string;
+    dataFim?: string;
+    page?: number;
+    limit?: number;
+  }): Promise<Paginated<ExecucaoSessaoApi>> {
+    const sb = await getSupabase();
+    const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
+    const filtered = buildExecucaoSessaoFilter(
+      (sb as any)
+        .from('execucoes_sessao')
+        .select(
+          '*, funcionarios(nome_completo), grupos!inner(id, nome, nucleo_id, deleted_at, nucleos(id, identificacao))',
+          { count: 'exact' },
+        )
+        .is('grupos.deleted_at', null),
+      p,
+    );
+    if (filtered.vazio) return { data: [], total: 0, page, limit };
+
+    const { data, count, error } = await filtered.query
+      .order('data', { ascending: false })
+      .order('criado_em', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to);
+    if (error) throw error;
+
+    return {
+      data: (data ?? []).map(mapExecucaoSessao),
+      total: count ?? 0,
+      page,
+      limit,
+    };
+  },
+
+  async listParaExportar(p?: ExecucaoSessaoFiltro): Promise<ExecucaoSessaoApi[]> {
+    const sb = await getSupabase();
+    const probe = buildExecucaoSessaoFilter(
+      (sb as any)
+        .from('execucoes_sessao')
+        .select('id, grupos!inner(id)', { count: 'exact', head: true })
+        .is('grupos.deleted_at', null),
+      p,
+    );
+    if (probe.vazio) return [];
+
+    const rows = await fetchAllInBatches<any>((from, to) => {
+      const q = (sb as any)
+        .from('execucoes_sessao')
+        .select('*, funcionarios(nome_completo), grupos!inner(id, nome, nucleo_id, deleted_at, nucleos(id, identificacao))')
+        .is('grupos.deleted_at', null);
+      return buildExecucaoSessaoFilter(q, p)
+        .query.order('data', { ascending: false })
+        .order('criado_em', { ascending: false })
+        .order('id', { ascending: true })
+        .range(from, to);
+    });
+    return rows.map(mapExecucaoSessao);
+  },
+
+  async resumoExecucoes(p?: ExecucaoSessaoFiltro): Promise<{ total: number; emAndamento: number; concluidasHoje: number; pendentes: number }> {
+    const sb = await getSupabase();
+    const hoje = getDataHojeBrasil();
+
+    const contar = async (extraFn: (q: any) => any, impossivel = false): Promise<number> => {
+      if (impossivel) return 0;
+      const base = (sb as any)
+        .from('execucoes_sessao')
+        .select('id, grupos!inner(id)', { count: 'exact', head: true })
+        .is('grupos.deleted_at', null);
+      const filtered = buildExecucaoSessaoFilter(base, p);
+      if (filtered.vazio) return 0;
+      const q = extraFn(filtered.query);
+      const { count, error } = await q;
+      if (error) throw error;
+      return count ?? 0;
+    };
+
+    const dataForaDeHoje =
+      Boolean(p?.data && p.data !== hoje) ||
+      Boolean(p?.dataInicio && p.dataInicio > hoje) ||
+      Boolean(p?.dataFim && p.dataFim < hoje);
+
+    const statusNaoEmAndamento = Boolean(
+      p?.status && p.status !== 'em_andamento' && p.status !== 'pendente_aprovacao',
+    );
+    const statusNaoConcluida = Boolean(
+      p?.status && p.status !== 'concluida' && p.status !== 'pendente_aprovacao',
+    );
+
+    const [total, emAndamento, concluidasHoje, pendentes] = await Promise.all([
+      contar((q) => q),
+      contar((q) => q.eq('status', 'em_andamento'), statusNaoEmAndamento),
+      contar((q) => q.eq('status', 'concluida').eq('data', hoje), dataForaDeHoje || statusNaoConcluida),
+      contar((q) =>
+        p?.status === 'pendente_aprovacao'
+          ? q
+          : q.or('status.eq.pendente_aprovacao,status_aprovacao.eq.pendente_aprovacao'),
+      ),
+    ]);
+
+    return { total, emAndamento, concluidasHoje, pendentes };
   },
 
   async getExecucoesTurmasPeriodo(turmaIds: string[], dataInicio: string, dataFim: string): Promise<ExecucaoSessaoApi[]> {

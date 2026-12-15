@@ -2,7 +2,9 @@ export interface ExecucaoSessaoApi {
   id: string;
   grupoId?: string;
   turmaId?: string; // alias retrocompatível
+  turmaNome?: string;
   nucleoId?: string;
+  nucleoNome?: string;
   sessaoId?: string;
   atividadeId?: string;
   professorId: string;
@@ -12,7 +14,7 @@ export interface ExecucaoSessaoApi {
   horaFimPrevista: string;
   horaInicioReal?: string;
   horaFimReal?: string;
-  status: "em_andamento" | "concluida" | "pendente_aprovacao" | "rejeitada";
+  status: "em_andamento" | "concluida" | "pendente_aprovacao" | "encerrada_automaticamente" | "rejeitada";
   fotoComprovanteUrl?: string;
   observacoes?: string;
   justificativaRetroativa?: string;
