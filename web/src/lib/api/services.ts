@@ -360,6 +360,18 @@ export interface AtividadeApi {
   termoParticipante?: string;
 }
 
+export interface AtividadeVinculosResumo {
+  nucleosCount: number;
+  turmasCount: number;
+  beneficiariosCount: number;
+}
+
+export interface AtividadeDetalhesVinculos {
+  nucleos: { id: string; nome: string; cidade?: string; estado?: string }[];
+  turmas: { id: string; nome: string; nucleoId: string; nucleoNome?: string; vagasTotais: number }[];
+  beneficiariosCount: number;
+}
+
 export type TipoRecorrencia = "semanal" | "mensal_dia_fixo" | "mensal_dia_semana" | "pontual";
 export type AjusteFimDeSemana = "manter" | "proximo_util" | "anterior_util";
 
@@ -2173,20 +2185,218 @@ export const atividadesApi = {
   async list(p?: QP): Promise<Paginated<AtividadeApi>> {
     const sb = await getSupabase();
     const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
-    const turnosJoin = p?.turno ? 'atividade_turnos!inner(*)' : 'atividade_turnos(*)';
-    let q = sb.from('atividades').select(`*, ${turnosJoin}, atividade_perguntas(*)`, { count: 'exact' }).is('deleted_at', null);
-    if (p?.busca) q = q.ilike('nome', `%${p.busca}%`);
-    if (p?.turno) q = q.eq('atividade_turnos.nome', String(p.turno));
-    if (bool(p?.disponivelPreInscricao) !== undefined) q = q.eq('disponivel_pre_inscricao', bool(p?.disponivelPreInscricao)!);
+    const busca = typeof p?.busca === 'string' ? p.busca.trim() : '';
+
+    let idsPorTurno: string[] | null = null;
+    if (p?.turno) {
+      const { data: turnosRows, error: errTurnos } = await sb
+        .from('atividade_turnos')
+        .select('atividade_id')
+        .eq('nome', String(p.turno));
+      if (errTurnos) throw errTurnos;
+      idsPorTurno = Array.from(new Set((turnosRows ?? []).map((t) => t.atividade_id)));
+      if (idsPorTurno.length === 0) {
+        return { data: [], total: 0, page, limit };
+      }
+    }
+
+    let q = sb
+      .from('atividades')
+      .select('*, atividade_turnos(*), atividade_perguntas(*)', { count: 'exact' })
+      .is('deleted_at', null);
+    if (busca) q = q.ilike('nome', `%${busca}%`);
+    if (idsPorTurno) q = q.in('id', idsPorTurno);
+    if (bool(p?.disponivelPreInscricao) !== undefined) {
+      q = q.eq('disponivel_pre_inscricao', bool(p?.disponivelPreInscricao)!);
+    }
     const { data, count, error } = await q.order('created_at', { ascending: false }).range(from, to);
     if (error) throw error;
     return { data: (data ?? []).map(mapAtividade), total: count ?? 0, page, limit };
   },
   async get(id: string): Promise<AtividadeApi> {
     const sb = await getSupabase();
-    const { data, error } = await sb.from('atividades').select('*, atividade_turnos(*), atividade_perguntas(*)').eq('id', id).single();
+    const { data, error } = await sb
+      .from('atividades')
+      .select('*, atividade_turnos(*), atividade_perguntas(*)')
+      .eq('id', id)
+      .is('deleted_at', null)
+      .single();
     if (error) throw error;
     return mapAtividade(data);
+  },
+  async resumoVinculos(atividadeIds: string[]): Promise<Record<string, AtividadeVinculosResumo>> {
+    if (atividadeIds.length === 0) return {};
+    const sb = await getSupabase();
+
+    type TurmaResumoRow = {
+      id: string;
+      atividade_id: string | null;
+      nucleo_id: string;
+      nucleos: { deleted_at: string | null } | Array<{ deleted_at: string | null }> | null;
+    };
+
+    const [turmasRes, naRes] = await Promise.all([
+      sb
+        .from('grupos')
+        .select('id, atividade_id, nucleo_id, nucleos(deleted_at)')
+        .is('deleted_at', null)
+        .in('atividade_id', atividadeIds),
+      sb
+        .from('nucleo_atividades')
+        .select('atividade_id, nucleo_id, nucleos!inner(id)')
+        .is('nucleos.deleted_at', null)
+        .in('atividade_id', atividadeIds),
+    ]);
+
+    if (turmasRes.error) throw turmasRes.error;
+    if (naRes.error) throw naRes.error;
+
+    const nucleosPorAtiv = new Map<string, Set<string>>();
+    const turmasPorAtiv = new Map<string, Set<string>>();
+    const ativPorTurma = new Map<string, string>();
+    const beneficiariosPorAtiv = new Map<string, Set<string>>();
+
+    for (const aid of atividadeIds) {
+      nucleosPorAtiv.set(aid, new Set());
+      turmasPorAtiv.set(aid, new Set());
+      beneficiariosPorAtiv.set(aid, new Set());
+    }
+
+    for (const row of naRes.data ?? []) {
+      if (row.atividade_id && row.nucleo_id) {
+        nucleosPorAtiv.get(row.atividade_id)?.add(row.nucleo_id);
+      }
+    }
+
+    const turmaIds: string[] = [];
+    for (const row of (turmasRes.data ?? []) as TurmaResumoRow[]) {
+      if (!row.atividade_id) continue;
+      turmaIds.push(row.id);
+      turmasPorAtiv.get(row.atividade_id)?.add(row.id);
+      ativPorTurma.set(row.id, row.atividade_id);
+      const nObj = Array.isArray(row.nucleos) ? row.nucleos[0] : row.nucleos;
+      if (row.nucleo_id && nObj && !nObj.deleted_at) {
+        nucleosPorAtiv.get(row.atividade_id)?.add(row.nucleo_id);
+      }
+    }
+
+    if (turmaIds.length > 0) {
+      const vinculos = await fetchAllInBatches<{ grupo_id: string; beneficiario_id: string }>((bFrom, bTo) =>
+        sb
+          .from('beneficiario_grupos')
+          .select('grupo_id, beneficiario_id, beneficiarios!inner(id)')
+          .in('grupo_id', turmaIds)
+          .eq('status', 'ativo')
+          .is('deleted_at', null)
+          .is('beneficiarios.deleted_at', null)
+          .order('id', { ascending: true })
+          .range(bFrom, bTo),
+      );
+      for (const v of vinculos) {
+        const aid = ativPorTurma.get(v.grupo_id);
+        if (aid && v.beneficiario_id) {
+          beneficiariosPorAtiv.get(aid)?.add(v.beneficiario_id);
+        }
+      }
+    }
+
+    const out: Record<string, AtividadeVinculosResumo> = {};
+    for (const aid of atividadeIds) {
+      out[aid] = {
+        nucleosCount: nucleosPorAtiv.get(aid)?.size ?? 0,
+        turmasCount: turmasPorAtiv.get(aid)?.size ?? 0,
+        beneficiariosCount: beneficiariosPorAtiv.get(aid)?.size ?? 0,
+      };
+    }
+    return out;
+  },
+  async detalhesVinculos(atividadeId: string): Promise<AtividadeDetalhesVinculos> {
+    const sb = await getSupabase();
+
+    type NucleoLite = {
+      id: string;
+      identificacao: string;
+      cidade: string | null;
+      estado: string | null;
+      deleted_at: string | null;
+    };
+    type TurmaDetalheRow = {
+      id: string;
+      nome: string;
+      nucleo_id: string;
+      vagas_totais: number | null;
+      nucleos: NucleoLite | NucleoLite[] | null;
+    };
+    type NaDetalheRow = {
+      nucleos: NucleoLite | NucleoLite[] | null;
+    };
+
+    const [turmasRes, naRes] = await Promise.all([
+      sb
+        .from('grupos')
+        .select('id, nome, nucleo_id, vagas_totais, nucleos(id, identificacao, cidade, estado, deleted_at)')
+        .eq('atividade_id', atividadeId)
+        .is('deleted_at', null)
+        .order('nome', { ascending: true }),
+      sb
+        .from('nucleo_atividades')
+        .select('nucleos!inner(id, identificacao, cidade, estado, deleted_at)')
+        .eq('atividade_id', atividadeId)
+        .is('nucleos.deleted_at', null),
+    ]);
+
+    if (turmasRes.error) throw turmasRes.error;
+    if (naRes.error) throw naRes.error;
+
+    const nucleoMap = new Map<string, { id: string; nome: string; cidade?: string; estado?: string }>();
+    const addNucleo = (n: NucleoLite | NucleoLite[] | null) => {
+      const item = Array.isArray(n) ? n[0] : n;
+      if (!item || item.deleted_at || nucleoMap.has(item.id)) return;
+      nucleoMap.set(item.id, {
+        id: item.id,
+        nome: item.identificacao,
+        cidade: item.cidade ?? undefined,
+        estado: item.estado ?? undefined,
+      });
+    };
+
+    for (const row of (naRes.data ?? []) as NaDetalheRow[]) {
+      addNucleo(row.nucleos);
+    }
+
+    const turmas: AtividadeDetalhesVinculos['turmas'] = [];
+    const turmaIds: string[] = [];
+    for (const t of (turmasRes.data ?? []) as TurmaDetalheRow[]) {
+      addNucleo(t.nucleos);
+      const nObj = Array.isArray(t.nucleos) ? t.nucleos[0] : t.nucleos;
+      turmaIds.push(t.id);
+      turmas.push({
+        id: t.id,
+        nome: t.nome,
+        nucleoId: t.nucleo_id,
+        nucleoNome: nObj && !nObj.deleted_at ? nObj.identificacao : undefined,
+        vagasTotais: t.vagas_totais ?? 0,
+      });
+    }
+
+    let beneficiariosCount = 0;
+    if (turmaIds.length > 0) {
+      const vinculos = await fetchAllInBatches<{ beneficiario_id: string }>((bFrom, bTo) =>
+        sb
+          .from('beneficiario_grupos')
+          .select('beneficiario_id, beneficiarios!inner(id)')
+          .in('grupo_id', turmaIds)
+          .eq('status', 'ativo')
+          .is('deleted_at', null)
+          .is('beneficiarios.deleted_at', null)
+          .order('id', { ascending: true })
+          .range(bFrom, bTo),
+      );
+      beneficiariosCount = new Set(vinculos.map((v) => v.beneficiario_id).filter(Boolean)).size;
+    }
+
+    const nucleos = Array.from(nucleoMap.values()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+    return { nucleos, turmas, beneficiariosCount };
   },
   async create(body: Record<string, unknown>): Promise<AtividadeApi> {
     const sb = createClient();

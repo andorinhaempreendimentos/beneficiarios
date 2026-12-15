@@ -72,3 +72,20 @@ export function formatarNomeGrupo(nome?: string | null, termoGrupo?: string | nu
   }
   return nome;
 }
+
+/** Verifica se o erro do Supabase/PostgREST representa registro inexistente ou ID inválido. */
+export function isErroNaoEncontrado(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = "code" in err ? String((err as { code?: unknown }).code ?? "") : "";
+  return code === "PGRST116" || code === "22P02";
+}
+
+/** Extrai mensagem legível de erros desconhecidos lançados por APIs ou RPCs. */
+export function getMensagemErro(err: unknown, fallback = "Ocorreu um erro inesperado."): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === "object" && "message" in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === "string" && msg.trim()) return msg;
+  }
+  return fallback;
+}
