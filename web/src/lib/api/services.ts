@@ -565,13 +565,18 @@ export interface EquipamentoApi {
 
 export interface InscricaoApi {
   id: string;
-  turmaId: string;
+  turmaId?: string;
+  grupoId?: string;
+  nucleoId?: string;
+  nucleoNome?: string;
+  nucleo?: NucleoApi;
   beneficiarioId: string;
   status: string;
   origem: string;
   observacoes?: string;
   criadoEm: string;
   turma?: TurmaApi;
+  grupo?: TurmaApi;
   beneficiario?: BeneficiarioApi;
 }
 
@@ -954,14 +959,28 @@ function mapEquipamento(r: any): EquipamentoApi {
 
 function mapInscricao(r: any): InscricaoApi {
   const grupoData = r.grupos || r.turmas;
-  const gid = r.grupo_id || r.turma_id;
+  const gid = (r.grupo_id || r.turma_id || undefined) as string | undefined;
+  const nucleoRaw = r.nucleo || grupoData?.nucleos;
+  const nucleoObj = nucleoRaw ? mapNucleo(nucleoRaw) : undefined;
+  const nid = (r.nucleo_id || grupoData?.nucleo_id || nucleoObj?.id || undefined) as string | undefined;
+  const nucleoNome = nucleoObj?.identificacao || nucleoObj?.nomeLocal || undefined;
+  const turmaMapeada = grupoData ? mapTurma(grupoData) : undefined;
   return {
-    id: r.id, turmaId: gid, grupoId: gid, beneficiarioId: r.beneficiario_id, status: r.status,
-    origem: r.origem, observacoes: r.observacoes ?? undefined, criadoEm: r.created_at,
-    turma: grupoData ? mapTurma(grupoData) : undefined,
-    grupo: grupoData ? mapTurma(grupoData) : undefined,
+    id: r.id,
+    turmaId: gid,
+    grupoId: gid,
+    nucleoId: nid,
+    nucleoNome,
+    nucleo: nucleoObj,
+    beneficiarioId: r.beneficiario_id,
+    status: r.status,
+    origem: r.origem,
+    observacoes: r.observacoes ?? undefined,
+    criadoEm: r.created_at,
+    turma: turmaMapeada,
+    grupo: turmaMapeada,
     beneficiario: r.beneficiarios ? mapBeneficiario(r.beneficiarios) : undefined,
-  } as any;
+  };
 }
 
 function mapUsuario(r: any): UsuarioApi {
@@ -3766,49 +3785,87 @@ function toEquipamentoRow(b: Record<string, unknown>): Database['public']['Table
 
 // ── Inscrições ───────────────────────────────────────────────────────────
 
-const INSCRICAO_SELECT = '*, grupos(*, nucleos(*), atividades(*)), beneficiarios(*)';
-const INSCRICAO_INNER_BENEFICIARIO_SELECT = '*, grupos(*, nucleos(*), atividades(*)), beneficiarios!inner(*)';
+const INSCRICAO_SELECT = '*, nucleo:nucleos(*, organizacoes(id, nome, objeto_id)), grupos(*, nucleos(*), atividades(*)), beneficiarios(*)';
+const INSCRICAO_INNER_BENEFICIARIO_SELECT = '*, nucleo:nucleos(*, organizacoes(id, nome, objeto_id)), grupos(*, nucleos(*), atividades(*)), beneficiarios!inner(*)';
+
+function resolverNucleoIdsInscricaoFiltro(p?: QP): { ids: string[] | null; vazio: boolean } {
+  const nucleoId = typeof p?.nucleoId === 'string' && p.nucleoId ? p.nucleoId : undefined;
+  if (Array.isArray(p?.nucleoIds)) {
+    const lista = p.nucleoIds.filter(Boolean);
+    if (lista.length === 0) return { ids: [], vazio: true };
+    if (nucleoId) {
+      return lista.includes(nucleoId) ? { ids: [nucleoId], vazio: false } : { ids: [], vazio: true };
+    }
+    return { ids: lista, vazio: false };
+  }
+  if (nucleoId) return { ids: [nucleoId], vazio: false };
+  return { ids: null, vazio: false };
+}
+
+function montarOrBuscaBeneficiarioInscricao(rawBusca: unknown): string | null {
+  const buscaRaw = typeof rawBusca === 'string' ? rawBusca.trim() : '';
+  const termoBusca = buscaRaw.replace(/[,()*%\\]/g, '').trim();
+  if (!termoBusca) return null;
+  const orParts = new Set<string>([
+    `nome_completo.ilike.%${termoBusca}%`,
+    `nome_social.ilike.%${termoBusca}%`,
+    `matricula.ilike.%${termoBusca}%`,
+    `nome_responsavel.ilike.%${termoBusca}%`,
+    `celular.ilike.%${termoBusca}%`,
+    ...buildCpfOrClauses(termoBusca),
+  ]);
+  return Array.from(orParts).join(',');
+}
+
+function prepararFiltrosInscricao(p?: QP) {
+  return {
+    nucleosFiltro: resolverNucleoIdsInscricaoFiltro(p),
+    orBusca: montarOrBuscaBeneficiarioInscricao(p?.busca),
+    ocultarExcluidos: bool(p?.incluirBeneficiariosExcluidos) !== true,
+    turmaId: p?.turmaId || p?.grupoId ? String(p?.turmaId || p?.grupoId) : undefined,
+    beneficiarioId: p?.beneficiarioId ? String(p.beneficiarioId) : undefined,
+    semTurma: Boolean(bool(p?.semTurma) || bool(p?.semGrupo)),
+  };
+}
+
+function aplicarFiltrosComunsInscricao<
+  Q extends {
+    is: (col: string, val: null) => Q;
+    eq: (col: string, val: string) => Q;
+    in: (col: string, val: string[]) => Q;
+    or: (filters: string, opts?: { referencedTable?: string }) => Q;
+  },
+>(qInicial: Q, f: ReturnType<typeof prepararFiltrosInscricao>): Q {
+  let q = qInicial;
+  if (f.ocultarExcluidos) q = q.is('beneficiarios.deleted_at', null);
+  if (f.turmaId) q = q.eq('grupo_id', f.turmaId);
+  if (f.beneficiarioId) q = q.eq('beneficiario_id', f.beneficiarioId);
+  if (f.nucleosFiltro.ids && f.nucleosFiltro.ids.length > 0) q = q.in('nucleo_id', f.nucleosFiltro.ids);
+  if (f.semTurma) q = q.is('grupo_id', null);
+  if (f.orBusca) q = q.or(f.orBusca, { referencedTable: 'beneficiarios' });
+  return q;
+}
 
 export const inscricoesApi = {
   async list(p?: QP): Promise<Paginated<InscricaoApi>> {
     const sb = await getSupabase();
     const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
-    const buscaRaw = typeof p?.busca === 'string' ? p.busca.trim() : '';
-    const termoBusca = buscaRaw.replace(/[,()*%\\]/g, '').trim();
-    const ocultarExcluidos = Boolean(bool(p?.ocultarBeneficiarioExcluido) || termoBusca);
+    const filtros = prepararFiltrosInscricao(p);
+    if (filtros.nucleosFiltro.vazio) {
+      return { data: [], total: 0, page, limit };
+    }
 
     let q = sb
       .from('inscricoes')
-      .select(ocultarExcluidos ? INSCRICAO_INNER_BENEFICIARIO_SELECT : INSCRICAO_SELECT, { count: 'exact' });
-    if (ocultarExcluidos) {
-      q = q.is('beneficiarios.deleted_at', null);
-    }
+      .select(filtros.ocultarExcluidos ? INSCRICAO_INNER_BENEFICIARIO_SELECT : INSCRICAO_SELECT, { count: 'exact' });
+    q = aplicarFiltrosComunsInscricao(q, filtros);
     if (p?.status) q = q.eq('status', String(p.status) as Database['public']['Enums']['status_inscricao']);
-    if (p?.turmaId || p?.grupoId) q = q.eq('grupo_id', String(p?.turmaId || p?.grupoId));
-    if (p?.beneficiarioId) q = q.eq('beneficiario_id', String(p.beneficiarioId));
-    if (p?.nucleoId) q = q.eq('nucleo_id', String(p.nucleoId));
-    if (p?.semTurma || p?.semGrupo) q = q.is('grupo_id', null);
-    if (termoBusca) {
-      const orParts = [
-        `nome_completo.ilike.%${termoBusca}%`,
-        `cpf.ilike.%${termoBusca}%`,
-        `celular.ilike.%${termoBusca}%`,
-      ];
-      const digitos = termoBusca.replace(/\D/g, '');
-      if (digitos.length >= 3 && digitos !== termoBusca) {
-        orParts.push(`cpf.ilike.%${digitos}%`, `celular.ilike.%${digitos}%`);
-      }
-      if (digitos.length === 11) {
-        const cpfFmt = `${digitos.slice(0, 3)}.${digitos.slice(3, 6)}.${digitos.slice(6, 9)}-${digitos.slice(9, 11)}`;
-        orParts.push(`cpf.ilike.%${cpfFmt}%`);
-      }
-      q = q.or(orParts.join(','), { referencedTable: 'beneficiarios' });
-    }
+
     const { data, count, error } = await q.order('created_at', { ascending: false }).range(from, to);
     if (error) throw error;
     return { data: (data ?? []).map(mapInscricao), total: count ?? 0, page, limit };
   },
-  async resumoPorTurma(turmaId: string): Promise<{
+  async resumoGeral(p?: QP): Promise<{
     total: number;
     pendente: number;
     reservada: number;
@@ -3816,16 +3873,18 @@ export const inscricoesApi = {
     recusada: number;
     cancelada: number;
   }> {
+    const filtros = prepararFiltrosInscricao(p);
+    if (filtros.nucleosFiltro.vazio) {
+      return { total: 0, pendente: 0, reservada: 0, aprovada: 0, recusada: 0, cancelada: 0 };
+    }
     const sb = await getSupabase();
     const statuses = ['pendente', 'reservada', 'aprovada', 'recusada', 'cancelada'] as const;
+    const selectStr = filtros.ocultarExcluidos ? 'id, beneficiarios!inner(id)' : 'id';
     const counts = await Promise.all(
       statuses.map(async (st) => {
-        const { count, error } = await sb
-          .from('inscricoes')
-          .select('id, beneficiarios!inner(id)', { count: 'exact', head: true })
-          .eq('grupo_id', turmaId)
-          .eq('status', st)
-          .is('beneficiarios.deleted_at', null);
+        let q = sb.from('inscricoes').select(selectStr, { count: 'exact', head: true });
+        q = aplicarFiltrosComunsInscricao(q, filtros).eq('status', st);
+        const { count, error } = await q;
         if (error) throw error;
         return [st, count ?? 0] as const;
       }),
@@ -3840,6 +3899,16 @@ export const inscricoesApi = {
       recusada: map.recusada,
       cancelada: map.cancelada,
     };
+  },
+  async resumoPorTurma(turmaId: string): Promise<{
+    total: number;
+    pendente: number;
+    reservada: number;
+    aprovada: number;
+    recusada: number;
+    cancelada: number;
+  }> {
+    return this.resumoGeral({ turmaId });
   },
   async get(id: string): Promise<InscricaoApi> {
     const sb = await getSupabase();
@@ -3924,11 +3993,82 @@ export const inscricoesApi = {
   },
   async atribuirTurma(inscricaoId: string, turmaId: string, _beneficiarioId: string): Promise<void> {
     const sb = createClient();
-    const { error } = await sb.rpc('atribuir_turma_inscricao' as any, {
-      p_inscricao_id: inscricaoId,
-      p_turma_id: turmaId,
-    });
-    if (error) throw error;
+    const { data: insc, error: errInsc } = await sb
+      .from('inscricoes')
+      .select('id, status, grupo_id, beneficiario_id, beneficiarios(deleted_at)')
+      .eq('id', inscricaoId)
+      .single();
+    if (errInsc) throw errInsc;
+    const benefInfo = insc.beneficiarios as { deleted_at: string | null } | null;
+    if (benefInfo?.deleted_at) {
+      throw new Error('Não é possível enturmar inscrição de beneficiário excluído.');
+    }
+    if (insc.status === 'recusada' || insc.status === 'cancelada' || insc.status === 'expirada') {
+      throw new Error('Não é possível atribuir turma para inscrição recusada, cancelada ou expirada.');
+    }
+
+    const { data: grupo, error: errGrupo } = await sb
+      .from('grupos')
+      .select('id, vagas_totais')
+      .eq('id', turmaId)
+      .is('deleted_at', null)
+      .single();
+    if (errGrupo || !grupo) {
+      throw new Error('Turma não encontrada ou excluída.');
+    }
+
+    const beneficiarioId = _beneficiarioId || insc.beneficiario_id;
+    const { count: ocupadas, error: errOcup } = await sb
+      .from('beneficiario_grupos')
+      .select('id, beneficiarios!inner(id)', { count: 'exact', head: true })
+      .eq('grupo_id', turmaId)
+      .eq('status', 'ativo')
+      .neq('beneficiario_id', beneficiarioId)
+      .is('deleted_at', null)
+      .is('beneficiarios.deleted_at', null);
+    if (errOcup) throw errOcup;
+
+    if (grupo.vagas_totais !== null && (ocupadas ?? 0) >= grupo.vagas_totais) {
+      throw new Error('Turma sem vagas disponíveis.');
+    }
+
+    if (insc.status === 'pendente' || insc.status === 'reservada') {
+      const { error: errSetGrupo } = await sb
+        .from('inscricoes')
+        .update({ grupo_id: turmaId })
+        .eq('id', inscricaoId);
+      if (errSetGrupo) throw errSetGrupo;
+
+      const { error: errAprov } = await sb.rpc('aprovar_inscricao', { p_id: inscricaoId });
+      if (errAprov) {
+        await sb.from('inscricoes').update({ grupo_id: insc.grupo_id ?? null }).eq('id', inscricaoId);
+        throw errAprov;
+      }
+      return;
+    }
+
+    const hojeBrasil = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+    const { error: errUpdInsc } = await sb
+      .from('inscricoes')
+      .update({ grupo_id: turmaId, expira_em: null, updated_at: new Date().toISOString() })
+      .eq('id', inscricaoId);
+    if (errUpdInsc) throw errUpdInsc;
+
+    const { error: errBg } = await sb
+      .from('beneficiario_grupos')
+      .upsert(
+        {
+          beneficiario_id: beneficiarioId,
+          grupo_id: turmaId,
+          status: 'ativo',
+          data_matricula: hojeBrasil,
+          data_evasao: null,
+          deleted_at: null,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'beneficiario_id,grupo_id' },
+      );
+    if (errBg) throw errBg;
   },
 };
 

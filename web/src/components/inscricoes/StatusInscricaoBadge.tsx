@@ -5,42 +5,57 @@ import { ChevronDown, Check } from "lucide-react";
 import { Badge } from "@/components/ui";
 import { inscricoesApi } from "@/lib/api/services";
 import { statusInscricaoTone, statusInscricaoLabel } from "@/lib/status";
+import { getMensagemErro } from "@/lib/utils";
 import type { StatusInscricao } from "@/lib/types";
 import { useToast } from "@/components/providers/ToastProvider";
 
-const OPCOES: { value: StatusInscricao; label: string; tone: "zinc" | "sky" | "green" | "red" | "amber" }[] = [
-  { value: "aprovada", label: "Aprovada", tone: "green" },
-  { value: "pendente", label: "Pendente", tone: "amber" },
-  { value: "reservada", label: "Fila de espera", tone: "sky" },
-  { value: "cancelada", label: "Cancelada", tone: "red" },
-  { value: "recusada", label: "Recusada", tone: "red" },
+const OPCOES: { value: StatusInscricao; label: string; dotClass: string }[] = [
+  { value: "aprovada", label: "Aprovada", dotClass: "bg-green-500" },
+  { value: "pendente", label: "Pendente", dotClass: "bg-amber-500" },
+  { value: "reservada", label: "Fila de espera", dotClass: "bg-sky-500" },
+  { value: "recusada", label: "Recusada", dotClass: "bg-red-500" },
+  { value: "cancelada", label: "Cancelada", dotClass: "bg-red-500" },
 ];
+
+const TRANSICOES_PERMITIDAS: Record<StatusInscricao, StatusInscricao[]> = {
+  pendente: ["aprovada", "reservada", "recusada", "cancelada"],
+  reservada: ["aprovada", "pendente", "recusada", "cancelada"],
+  aprovada: ["reservada", "pendente", "cancelada"],
+  recusada: ["pendente"],
+  cancelada: ["pendente"],
+  expirada: ["pendente"],
+};
 
 interface StatusInscricaoBadgeProps {
   inscricaoId: string;
   statusAtual?: string | null;
+  disabled?: boolean;
+  temTurma?: boolean;
   onStatusChange?: (novoStatus: StatusInscricao) => void;
+  onSolicitarAprovacao?: () => void;
+  onSolicitarRecusa?: () => void;
 }
 
 export function StatusInscricaoBadge({
   inscricaoId,
   statusAtual,
+  disabled = false,
+  temTurma = true,
   onStatusChange,
+  onSolicitarAprovacao,
+  onSolicitarRecusa,
 }: StatusInscricaoBadgeProps) {
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [statusState, setStatusState] = useState<StatusInscricao>(
-    (statusAtual as StatusInscricao) || "pendente"
-  );
+  const baseStatus = ((statusAtual as StatusInscricao | undefined) || "pendente") as StatusInscricao;
+  const [override, setOverride] = useState<{ base: StatusInscricao; value: StatusInscricao } | null>(null);
+  const statusState = override && override.base === baseStatus ? override.value : baseStatus;
 
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (statusAtual) setStatusState(statusAtual as StatusInscricao);
-  }, [statusAtual]);
-
-  useEffect(() => {
+    if (!open) return;
     function handleClickOutside(e: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -48,14 +63,23 @@ export function StatusInscricaoBadge({
     }
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  }, [open]);
 
   async function handleSelect(novoStatus: StatusInscricao) {
     setOpen(false);
-    if (novoStatus === statusState) return;
+    if (disabled || novoStatus === statusState) return;
 
-    const statusAntigo = statusState;
-    setStatusState(novoStatus);
+    if (novoStatus === "aprovada" && !temTurma && onSolicitarAprovacao) {
+      onSolicitarAprovacao();
+      return;
+    }
+
+    if (novoStatus === "recusada" && onSolicitarRecusa) {
+      onSolicitarRecusa();
+      return;
+    }
+
+    setOverride({ base: baseStatus, value: novoStatus });
     setLoading(true);
 
     try {
@@ -64,9 +88,9 @@ export function StatusInscricaoBadge({
         `Status da inscrição alterado para ${statusInscricaoLabel[novoStatus] ?? novoStatus}!`
       );
       if (onStatusChange) onStatusChange(novoStatus);
-    } catch (err: any) {
-      setStatusState(statusAntigo);
-      toast.error(err?.message || "Erro ao alterar status da inscrição.");
+    } catch (err: unknown) {
+      setOverride(null);
+      toast.error(getMensagemErro(err, "Erro ao alterar status da inscrição."));
     } finally {
       setLoading(false);
     }
@@ -74,6 +98,15 @@ export function StatusInscricaoBadge({
 
   const tone = statusInscricaoTone[statusState] ?? "zinc";
   const label = statusInscricaoLabel[statusState] ?? statusState;
+
+  if (disabled) {
+    return <Badge tone={tone}>{label}</Badge>;
+  }
+
+  const permitidos = new Set<StatusInscricao>(TRANSICOES_PERMITIDAS[statusState] ?? []);
+  const opcoesVisiveis = OPCOES.filter(
+    (op) => op.value === statusState || permitidos.has(op.value)
+  );
 
   return (
     <div className="relative inline-block text-left" ref={containerRef}>
@@ -93,11 +126,11 @@ export function StatusInscricaoBadge({
       </button>
 
       {open && (
-        <div className="absolute right-0 z-50 mt-1.5 w-40 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg ring-1 ring-black/5 animate-in fade-in-50 zoom-in-95">
+        <div className="absolute right-0 z-50 mt-1.5 w-44 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg ring-1 ring-black/5 animate-in fade-in-50 zoom-in-95">
           <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 px-2 py-1">
             Status da Inscrição
           </div>
-          {OPCOES.map((op) => {
+          {opcoesVisiveis.map((op) => {
             const isSelected = op.value === statusState;
             return (
               <button
@@ -111,17 +144,7 @@ export function StatusInscricaoBadge({
                 }`}
               >
                 <div className="flex items-center gap-2">
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      op.value === "aprovada"
-                        ? "bg-green-500"
-                        : op.value === "reservada"
-                        ? "bg-sky-500"
-                        : op.value === "pendente"
-                        ? "bg-amber-500"
-                        : "bg-red-500"
-                    }`}
-                  />
+                  <span className={`h-2 w-2 rounded-full ${op.dotClass}`} />
                   <span>{op.label}</span>
                 </div>
                 {isSelected && <Check className="h-3.5 w-3.5 text-sky-600" />}
