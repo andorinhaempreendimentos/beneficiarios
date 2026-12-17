@@ -46,12 +46,15 @@ const COORDENADORES_FUNCOES_IDS = [
 
 export interface CoordenadorApi {
   id: string;
+  matricula?: string;
   nomeCompleto: string;
   email?: string;
   status: string;
   celular?: string;
   fotoUrl?: string;
   funcao?: string;
+  funcaoId?: string;
+  nucleoId?: string;
   nucleos: NucleoApi[];
 }
 
@@ -85,6 +88,8 @@ function mapNucleo(r: any): NucleoApi {
       id: r.organizacoes.id,
       nome: r.organizacoes.nome,
       objetoId: r.organizacoes.objeto_id ?? undefined,
+      estado: r.organizacoes.estado ?? undefined,
+      cidade: r.organizacoes.cidade ?? undefined,
     } : r.organizacao,
     createdAt: r.created_at,
     dataInicio: r.data_inicio,
@@ -96,17 +101,22 @@ function mapNucleo(r: any): NucleoApi {
 }
 
 function mapCoordenador(r: any): CoordenadorApi {
+  const nucleos = (r.coordenador_nucleos ?? [])
+    .filter((cn: any) => cn.ativo && cn.nucleo)
+    .map((cn: any) => mapNucleo(cn.nucleo))
+    .sort((a: NucleoApi, b: NucleoApi) => (a.identificacao || '').localeCompare(b.identificacao || '', 'pt-BR'));
   return {
     id: r.id,
+    matricula: r.matricula ?? undefined,
     nomeCompleto: r.nome_completo,
-    email: r.email,
+    email: r.email ?? undefined,
     status: r.status,
-    celular: r.celular,
-    fotoUrl: r.foto_url,
+    celular: r.celular ?? undefined,
+    fotoUrl: r.foto_url ?? undefined,
     funcao: r.funcoes?.nome || r.funcao || 'Coordenador',
-    nucleos: (r.coordenador_nucleos ?? [])
-      .filter((cn: any) => cn.ativo && cn.nucleo)
-      .map((cn: any) => mapNucleo(cn.nucleo)),
+    funcaoId: r.funcao_id ?? undefined,
+    nucleoId: r.nucleo_id ?? undefined,
+    nucleos,
   };
 }
 
@@ -122,22 +132,96 @@ function mapVinculo(r: any): VinculoNucleoApi {
 
 const db = (sb: any) => sb as any;
 
+const COORDENADOR_SELECT = `
+  id, matricula, nome_completo, email, status, celular, foto_url, funcao, funcao_id, nucleo_id,
+  funcoes:funcao_id(id, nome, perfil_id, tipo_alocacao),
+  coordenador_nucleos(
+    nucleo_id, ativo, created_at,
+    nucleo:nucleos(id, identificacao, nome_local, regiao, endereco, numero, bairro, cidade, estado, cep, em_funcionamento, organizacao_id, organizacoes(id, nome, objeto_id, estado, cidade))
+  )
+`;
+
+export interface CoordenadoresListParams {
+  page?: number;
+  limit?: number;
+  busca?: string;
+  funcaoId?: string;
+  nucleoIds?: string[];
+  coordenadorId?: string;
+}
+
 export const coordenadoresApi = {
-  async list(p?: { page?: number; limit?: number }): Promise<Paginated<CoordenadorApi>> {
+  async list(p?: CoordenadoresListParams): Promise<Paginated<CoordenadorApi>> {
     const supabase = await getSupabase();
     const { page, limit, from, to } = paginar(p?.page, p?.limit);
-    const { data: funcs, count, error } = await db(supabase)
-      .from('funcionarios')
-      .select(`
-        id, nome_completo, email, status, celular, foto_url, funcao, funcao_id,
-        funcoes:funcao_id(id, nome, perfil_id, tipo_alocacao),
-        coordenador_nucleos(
-          nucleo_id, ativo,
-          nucleo:nucleos(id, identificacao, nome_local, cidade, estado)
-        )
-      `, { count: 'exact' })
-      .in('funcao_id', COORDENADORES_FUNCOES_IDS)
+
+    if (Array.isArray(p?.nucleoIds) && p.nucleoIds.length === 0) {
+      return { data: [], total: 0, page, limit };
+    }
+
+    const { data: funcoesCoord, error: errFuncoes } = await db(supabase)
+      .from('funcoes')
+      .select('id')
       .is('deleted_at', null)
+      .or(`nome.ilike.%coordenador%,id.in.(${COORDENADORES_FUNCOES_IDS.join(',')})`);
+    if (errFuncoes) throw errFuncoes;
+
+    const funcoesCoordIds = Array.from(
+      new Set<string>([
+        ...COORDENADORES_FUNCOES_IDS,
+        ...((funcoesCoord ?? []) as Array<{ id: string }>).map((f) => f.id),
+      ]),
+    );
+
+    if (p?.funcaoId && !funcoesCoordIds.includes(p.funcaoId)) {
+      return { data: [], total: 0, page, limit };
+    }
+
+    let coordIdsFiltro: string[] | null = null;
+    if (Array.isArray(p?.nucleoIds) && p.nucleoIds.length > 0) {
+      const { data: vinculos, error: errVinc } = await db(supabase)
+        .from('coordenador_nucleos')
+        .select('coordenador_id')
+        .in('nucleo_id', p.nucleoIds)
+        .eq('ativo', true);
+      if (errVinc) throw errVinc;
+      const ids = Array.from(new Set<string>(((vinculos ?? []) as Array<{ coordenador_id: string }>).map((v) => v.coordenador_id)));
+      if (ids.length === 0) {
+        return { data: [], total: 0, page, limit };
+      }
+      coordIdsFiltro = ids;
+    }
+
+    if (p?.coordenadorId) {
+      if (coordIdsFiltro && !coordIdsFiltro.includes(p.coordenadorId)) {
+        return { data: [], total: 0, page, limit };
+      }
+      coordIdsFiltro = [p.coordenadorId];
+    }
+
+    let q = db(supabase)
+      .from('funcionarios')
+      .select(COORDENADOR_SELECT, { count: 'exact' })
+      .is('deleted_at', null);
+
+    if (p?.funcaoId) {
+      q = q.eq('funcao_id', p.funcaoId);
+    } else {
+      q = q.in('funcao_id', funcoesCoordIds);
+    }
+
+    if (coordIdsFiltro) {
+      q = q.in('id', coordIdsFiltro);
+    }
+
+    const buscaLimpa = (p?.busca ?? '').trim().replace(/[,()*%\\]/g, '').trim();
+    if (buscaLimpa) {
+      q = q.or(
+        `nome_completo.ilike.%${buscaLimpa}%,email.ilike.%${buscaLimpa}%,matricula.ilike.%${buscaLimpa}%,celular.ilike.%${buscaLimpa}%`,
+      );
+    }
+
+    const { data: funcs, count, error } = await q
       .order('nome_completo', { ascending: true })
       .range(from, to);
 
@@ -149,21 +233,13 @@ export const coordenadoresApi = {
     const supabase = await getSupabase();
     const { data, error } = await db(supabase)
       .from('funcionarios')
-      .select(`
-        id, nome_completo, email, status, celular, foto_url, funcao, funcao_id,
-        funcoes:funcao_id(id, nome, perfil_id, tipo_alocacao),
-        coordenador_nucleos(
-          nucleo_id, ativo, created_at,
-          nucleo:nucleos(id, identificacao, nome_local, regiao, endereco, numero, bairro, cidade, estado, cep, em_funcionamento, organizacao_id)
-        )
-      `)
+      .select(COORDENADOR_SELECT)
       .eq('id', id)
       .is('deleted_at', null)
       .single();
     if (error) throw error;
     return mapCoordenador(data);
   },
-
 
   async getNucleos(coordenadorId: string): Promise<VinculoNucleoApi[]> {
     const supabase = await getSupabase();
@@ -182,7 +258,10 @@ export const coordenadoresApi = {
     const supabase = createClient();
     const { error } = await db(supabase)
       .from('coordenador_nucleos')
-      .upsert({ coordenador_id: coordenadorId, nucleo_id: nucleoId, ativo: true });
+      .upsert(
+        { coordenador_id: coordenadorId, nucleo_id: nucleoId, ativo: true },
+        { onConflict: 'coordenador_id,nucleo_id', ignoreDuplicates: true },
+      );
     if (error) throw error;
   },
 
