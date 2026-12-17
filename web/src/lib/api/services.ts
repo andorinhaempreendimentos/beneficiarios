@@ -1,7 +1,7 @@
 import { createServerClient } from '@supabase/ssr';
 import { createClient as createBrowserClient } from '@/lib/supabase/client';
 import type { Database } from '@/lib/supabase/types';
-import type { StatusInscricao, ExecucaoSessaoApi, ExecucaoAulaApi, BeneficiarioPresencaApi } from '@/lib/types';
+import type { StatusInscricao, StatusPonto, ExecucaoSessaoApi, ExecucaoAulaApi, BeneficiarioPresencaApi } from '@/lib/types';
 import { getDataHojeBrasil, getHoraAgoraBrasil } from '@/lib/dateUtils';
 import { fetchAllInBatches } from '@/lib/supabase/fetchBatches';
 export type { ExecucaoSessaoApi, ExecucaoAulaApi, BeneficiarioPresencaApi };
@@ -6160,12 +6160,30 @@ export const execucoesSessaoApi = {
 
 export const execucoesAulaApi = execucoesSessaoApi;
 
+export interface RegistroPontoInput {
+  data: string;
+  entrada?: string;
+  saida?: string;
+  status?: StatusPonto;
+  observacao?: string;
+}
+
+function normalizarHoraPonto(hora?: string): string | null {
+  if (!hora) return null;
+  const limpa = hora.trim();
+  if (/^\d{2}:\d{2}:\d{2}$/.test(limpa)) return limpa;
+  if (/^\d{2}:\d{2}$/.test(limpa)) return `${limpa}:00`;
+  return null;
+}
+
 export const registrosPontoApi = {
   async listByFuncionarioMes(funcionarioId: string, ano: number, mes: number) {
     const sb = await getSupabase();
+    const ultimoDia = new Date(ano, mes, 0).getDate();
     const dataInicio = `${ano}-${String(mes).padStart(2, '0')}-01`;
-    const dataFim = `${ano}-${String(mes).padStart(2, '0')}-${new Date(ano, mes, 0).getDate()}`;
-    const { data, error } = await (sb as any).from('registros_ponto')
+    const dataFim = `${ano}-${String(mes).padStart(2, '0')}-${String(ultimoDia).padStart(2, '0')}`;
+    const { data, error } = await sb
+      .from('registros_ponto')
       .select('*')
       .eq('funcionario_id', funcionarioId)
       .gte('data', dataInicio)
@@ -6176,30 +6194,82 @@ export const registrosPontoApi = {
     return data ?? [];
   },
 
-  async salvar(funcionarioId: string, registros: { data: string; entrada?: string; saida?: string; observacao?: string }[]): Promise<void> {
+  async salvar(funcionarioId: string, registros: RegistroPontoInput[]): Promise<void> {
     const sb = createClient();
+    const agoraIso = new Date().toISOString();
+
     for (const reg of registros) {
-      if (reg.entrada) {
-        await (sb as any).from('registros_ponto').upsert({
-          funcionario_id: funcionarioId,
-          data: reg.data,
-          tipo: 'entrada',
-          hora: reg.entrada + ':00',
-          status: 'presente',
-          observacao: reg.observacao || null,
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'funcionario_id,data,tipo', ignoreDuplicates: false });
+      const entrada = normalizarHoraPonto(reg.entrada);
+      const saida = normalizarHoraPonto(reg.saida);
+      const statusDb = reg.status ?? 'presente';
+      const obsDb = reg.observacao?.trim() ? reg.observacao.trim() : null;
+
+      if (entrada) {
+        const { error } = await sb.from('registros_ponto').upsert(
+          {
+            funcionario_id: funcionarioId,
+            data: reg.data,
+            tipo: 'entrada',
+            hora: entrada,
+            status: statusDb,
+            observacao: obsDb,
+            updated_at: agoraIso,
+          },
+          { onConflict: 'funcionario_id,data,tipo', ignoreDuplicates: false },
+        );
+        if (error) throw error;
       }
-      if (reg.saida) {
-        await (sb as any).from('registros_ponto').upsert({
-          funcionario_id: funcionarioId,
-          data: reg.data,
-          tipo: 'saida',
-          hora: reg.saida + ':00',
-          status: 'presente',
-          observacao: reg.observacao || null,
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'funcionario_id,data,tipo', ignoreDuplicates: false });
+
+      if (saida) {
+        const { error } = await sb.from('registros_ponto').upsert(
+          {
+            funcionario_id: funcionarioId,
+            data: reg.data,
+            tipo: 'saida',
+            hora: saida,
+            status: statusDb,
+            observacao: obsDb,
+            updated_at: agoraIso,
+          },
+          { onConflict: 'funcionario_id,data,tipo', ignoreDuplicates: false },
+        );
+        if (error) throw error;
+      }
+
+      if (!entrada && !saida && ('status' in reg || 'observacao' in reg)) {
+        const { data: existentes, error: errBusca } = await sb
+          .from('registros_ponto')
+          .select('id, tipo')
+          .eq('funcionario_id', funcionarioId)
+          .eq('data', reg.data);
+        if (errBusca) throw errBusca;
+
+        if (existentes && existentes.length > 0) {
+          const patchDia =
+            reg.status && reg.status !== 'presente'
+              ? { status: statusDb, hora: '00:00:00', observacao: obsDb, updated_at: agoraIso }
+              : { status: statusDb, observacao: obsDb, updated_at: agoraIso };
+          const { error: errUpd } = await sb
+            .from('registros_ponto')
+            .update(patchDia)
+            .eq('funcionario_id', funcionarioId)
+            .eq('data', reg.data);
+          if (errUpd) throw errUpd;
+        } else if (obsDb !== null || reg.status) {
+          const { error: errIns } = await sb.from('registros_ponto').upsert(
+            {
+              funcionario_id: funcionarioId,
+              data: reg.data,
+              tipo: 'entrada',
+              hora: '00:00:00',
+              status: statusDb,
+              observacao: obsDb,
+              updated_at: agoraIso,
+            },
+            { onConflict: 'funcionario_id,data,tipo', ignoreDuplicates: false },
+          );
+          if (errIns) throw errIns;
+        }
       }
     }
   },
