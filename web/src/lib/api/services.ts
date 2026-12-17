@@ -3423,7 +3423,12 @@ function toBeneficiarioUpdateRow(
   return row;
 }
 
-export type TipoAlocacaoFuncao = 'admin_geral' | 'admin_nucleo' | 'operacional_geral' | 'operacional_nucleo';
+export type TipoAlocacaoFuncao =
+  | 'admin_geral'
+  | 'admin_nucleo'
+  | 'operacional_geral'
+  | 'operacional_nucleo'
+  | 'gestao_projeto';
 
 export interface FuncaoApi {
   id: string;
@@ -3433,10 +3438,11 @@ export interface FuncaoApi {
   exigeConselho: boolean;
   perfilId: string;
   tipoAlocacao?: TipoAlocacaoFuncao;
+  funcionariosCount?: number;
   criadoEm: string;
 }
 
-function mapFuncao(r: any): FuncaoApi {
+function mapFuncao(r: any, funcionariosCount?: number): FuncaoApi {
   return {
     id: r.id,
     nome: r.nome,
@@ -3445,6 +3451,7 @@ function mapFuncao(r: any): FuncaoApi {
     exigeConselho: Boolean(r.exige_conselho ?? r.exigeConselho ?? false),
     perfilId: r.perfil_id ?? '',
     tipoAlocacao: (r.tipo_alocacao || r.tipoAlocacao || 'operacional_nucleo') as TipoAlocacaoFuncao,
+    funcionariosCount: funcionariosCount ?? (typeof r._funcionariosCount === 'number' ? r._funcionariosCount : undefined),
     criadoEm: r.created_at,
   };
 }
@@ -3457,43 +3464,105 @@ const PERFIL_PROFESSOR = PERFIL_PROFESSOR_ID;
 export const funcoesApi = {
   async list(): Promise<FuncaoApi[]> {
     const sb = await getSupabase();
-    const { data } = await (sb.from('funcoes' as any) as any)
+    const { data, error } = await sb
+      .from('funcoes')
       .select('*')
       .is('deleted_at', null)
       .order('nome', { ascending: true });
-    return (data ?? []).map(mapFuncao);
+    if (error) throw error;
+
+    const funcRows = await fetchAllInBatches<{ funcao_id: string | null }>((from, to) =>
+      sb
+        .from('funcionarios')
+        .select('funcao_id')
+        .is('deleted_at', null)
+        .not('funcao_id', 'is', null)
+        .order('id', { ascending: true })
+        .range(from, to),
+    );
+    const countMap = new Map<string, number>();
+    for (const row of funcRows) {
+      if (!row.funcao_id) continue;
+      countMap.set(row.funcao_id, (countMap.get(row.funcao_id) ?? 0) + 1);
+    }
+
+    return (data ?? []).map((r) => mapFuncao(r, countMap.get(r.id) ?? 0));
   },
-  async create(body: { nome: string; descricao?: string; permiteLogin?: boolean; exigeConselho?: boolean; perfilId: string; tipoAlocacao?: TipoAlocacaoFuncao }): Promise<FuncaoApi> {
+  async create(body: {
+    nome: string;
+    descricao?: string | null;
+    permiteLogin?: boolean;
+    exigeConselho?: boolean;
+    perfilId: string;
+    tipoAlocacao?: TipoAlocacaoFuncao;
+  }): Promise<FuncaoApi> {
     const sb = createClient();
     const payload = {
       nome: body.nome,
-      descricao: body.descricao,
+      descricao: body.descricao?.trim() ? body.descricao.trim() : null,
       permite_login: body.permiteLogin ?? false,
       exige_conselho: body.exigeConselho ?? false,
       perfil_id: body.perfilId,
       tipo_alocacao: body.tipoAlocacao ?? 'operacional_nucleo',
     };
-    const { data, error } = await (sb.from('funcoes' as any) as any).insert(payload).select('*').single();
+    const { data, error } = await sb.from('funcoes').insert(payload).select('*').single();
     if (error) throw error;
-    return mapFuncao(data);
+    return mapFuncao(data, 0);
   },
-  async update(id: string, body: { nome?: string; descricao?: string; permiteLogin?: boolean; exigeConselho?: boolean; perfilId?: string; tipoAlocacao?: TipoAlocacaoFuncao }): Promise<FuncaoApi> {
+  async update(
+    id: string,
+    body: {
+      nome?: string;
+      descricao?: string | null;
+      permiteLogin?: boolean;
+      exigeConselho?: boolean;
+      perfilId?: string;
+      tipoAlocacao?: TipoAlocacaoFuncao;
+    },
+  ): Promise<FuncaoApi> {
     const sb = createClient();
-    const payload: any = {};
+    const payload: Database['public']['Tables']['funcoes']['Update'] = {};
     if (body.nome !== undefined) payload.nome = body.nome;
-    if (body.descricao !== undefined) payload.descricao = body.descricao;
+    if ('descricao' in body && body.descricao !== undefined) {
+      payload.descricao = body.descricao?.trim() ? body.descricao.trim() : null;
+    }
     if (body.permiteLogin !== undefined) payload.permite_login = body.permiteLogin;
     if (body.exigeConselho !== undefined) payload.exige_conselho = body.exigeConselho;
     if (body.perfilId !== undefined) payload.perfil_id = body.perfilId;
     if (body.tipoAlocacao !== undefined) payload.tipo_alocacao = body.tipoAlocacao;
-    const { data, error } = await (sb.from('funcoes' as any) as any).update(payload).eq('id', id).select('*').single();
+    const { data, error } = await sb
+      .from('funcoes')
+      .update(payload)
+      .eq('id', id)
+      .is('deleted_at', null)
+      .select('*')
+      .single();
     if (error) throw error;
     await sincronizarTodosFuncionariosUsuarios().catch(() => {});
-    return mapFuncao(data);
+    const { count } = await sb
+      .from('funcionarios')
+      .select('id', { count: 'exact', head: true })
+      .eq('funcao_id', id)
+      .is('deleted_at', null);
+    return mapFuncao(data, count ?? 0);
   },
   async delete(id: string): Promise<void> {
     const sb = createClient();
-    const { error } = await (sb.from('funcoes' as any) as any).update({ deleted_at: new Date().toISOString() }).eq('id', id);
+    const { count, error: errCount } = await sb
+      .from('funcionarios')
+      .select('id', { count: 'exact', head: true })
+      .eq('funcao_id', id)
+      .is('deleted_at', null);
+    if (errCount) throw errCount;
+    if ((count ?? 0) > 0) {
+      throw new Error(
+        `Não é possível excluir esta função porque há ${count} funcionário(s) ativo(s) vinculado(s).`,
+      );
+    }
+    const { error } = await sb
+      .from('funcoes')
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('id', id);
     if (error) throw error;
   },
 };
