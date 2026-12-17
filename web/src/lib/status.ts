@@ -118,20 +118,24 @@ export const statusOrganizacaoTone: Record<StatusOrganizacao, Tone> = {
 };
 
 export const conservacaoLabel: Record<ConservacaoEquipamento, string> = {
-  novo: "Novo",
+  otimo: "Ótimo",
   bom: "Bom",
   regular: "Regular",
   ruim: "Ruim",
-  inservivel: "Inservível",
+  inativo: "Inativo",
 };
 
 export const conservacaoTone: Record<ConservacaoEquipamento, Tone> = {
-  novo: "sky",
+  otimo: "sky",
   bom: "green",
   regular: "amber",
   ruim: "red",
-  inservivel: "zinc",
+  inativo: "zinc",
 };
+
+export const CONSERVACAO_OPCOES = (
+  Object.keys(conservacaoLabel) as ConservacaoEquipamento[]
+).map((value) => ({ value, label: conservacaoLabel[value] }));
 
 export const statusUsuarioLabel: Record<StatusUsuario, string> = {
   ativo: "Ativo",

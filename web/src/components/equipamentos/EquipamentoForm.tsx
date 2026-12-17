@@ -2,7 +2,9 @@
 
 import { useState } from "react";
 import { Button, Field, FileUpload, FormSection, Input, LinkButton, Select } from "@/components/ui";
-import type { CategoriaEquipamento, ConservacaoEquipamento } from "@/lib/types";
+import type { CategoriaEquipamento } from "@/lib/types";
+import { CONSERVACAO_OPCOES } from "@/lib/status";
+import { getMensagemErro } from "@/lib/utils";
 import { z } from "zod";
 import { equipamentosApi, type EquipamentoApi, type NucleoApi, type ObjetoApi } from "@/lib/api/services";
 
@@ -21,13 +23,6 @@ interface EquipamentoFormProps {
 }
 
 const CATEGORIAS: CategoriaEquipamento[] = ["Esportivo", "Escritório", "Informática", "Mobiliário", "Vestuário", "Outros"];
-const CONSERVACOES: { value: ConservacaoEquipamento; label: string }[] = [
-  { value: "novo", label: "Novo" },
-  { value: "bom", label: "Bom" },
-  { value: "regular", label: "Regular" },
-  { value: "ruim", label: "Ruim" },
-  { value: "inservivel", label: "Inservível" },
-];
 
 export function EquipamentoForm({ equipamento: e, nucleos = [], objetos = [], backHref }: EquipamentoFormProps) {
   const [loading, setLoading] = useState(false);
@@ -77,8 +72,8 @@ export function EquipamentoForm({ equipamento: e, nucleos = [], objetos = [], ba
         await equipamentosApi.create(data);
       }
       window.location.href = backHref;
-    } catch (err: any) {
-      setErro(err.message || "Erro ao salvar equipamento.");
+    } catch (err: unknown) {
+      setErro(getMensagemErro(err, "Erro ao salvar equipamento."));
     } finally {
       setLoading(false);
     }
@@ -110,7 +105,7 @@ export function EquipamentoForm({ equipamento: e, nucleos = [], objetos = [], ba
           <Field label="Estado de conservação" required>
             <Select name="conservacao" defaultValue={e?.conservacao ?? ""}>
               <option value="" disabled>Selecione</option>
-              {CONSERVACOES.map((c) => (
+              {CONSERVACAO_OPCOES.map((c) => (
                 <option key={c.value} value={c.value}>{c.label}</option>
               ))}
             </Select>
@@ -169,7 +164,7 @@ export function EquipamentoForm({ equipamento: e, nucleos = [], objetos = [], ba
         <LinkButton href={backHref} variant="outline">
           Voltar
         </LinkButton>
-        <Button type="submit">{e ? "Salvar" : "Cadastrar Equipamento"}</Button>
+        <Button type="submit" loading={loading}>{e ? "Salvar" : "Cadastrar Equipamento"}</Button>
       </div>
     </form>
   );

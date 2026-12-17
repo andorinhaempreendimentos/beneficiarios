@@ -555,7 +555,9 @@ export interface EquipamentoApi {
   quantidade: number;
   conservacao: string;
   nucleoId?: string;
+  nucleoNome?: string;
   objetoId?: string;
+  objetoNome?: string;
   notaFiscal?: string;
   dataAquisicao?: string;
   valorUnitario?: number;
@@ -954,11 +956,20 @@ function mapFuncionario(r: any): FuncionarioApi {
 
 function mapEquipamento(r: any): EquipamentoApi {
   return {
-    id: r.id, nome: r.nome, categoria: r.categoria ?? undefined, quantidade: r.quantidade,
-    conservacao: r.conservacao, nucleoId: r.nucleo_id ?? undefined,
-    objetoId: r.objeto_id ?? undefined, notaFiscal: r.nota_fiscal ?? undefined,
-    dataAquisicao: r.data_aquisicao ?? undefined, valorUnitario: r.valor_unitario ?? undefined,
-    fotoUrl: r.fotos_keys ?? undefined, observacao: r.observacao ?? undefined,
+    id: r.id,
+    nome: r.nome,
+    categoria: r.categoria ?? undefined,
+    quantidade: r.quantidade,
+    conservacao: r.conservacao,
+    nucleoId: r.nucleo_id ?? undefined,
+    nucleoNome: r.nucleo?.identificacao ?? r.nucleo?.nome_local ?? undefined,
+    objetoId: r.objeto_id ?? undefined,
+    objetoNome: r.objeto?.nome ?? undefined,
+    notaFiscal: r.nota_fiscal ?? undefined,
+    dataAquisicao: r.data_aquisicao ?? undefined,
+    valorUnitario: r.valor_unitario ?? undefined,
+    fotoUrl: r.fotos_keys ?? undefined,
+    observacao: r.observacao ?? undefined,
     criadoEm: r.created_at,
   };
 }
@@ -3989,40 +4000,171 @@ function toFuncionarioUpdatePatch(b: Record<string, unknown>): Database['public'
 
 // ── Equipamentos ─────────────────────────────────────────────────────────
 
+const EQUIPAMENTO_SELECT =
+  '*, nucleo:nucleos!equipamentos_nucleo_id_fkey(id, identificacao, nome_local, cidade, estado, organizacao_id), objeto:objetos!equipamentos_objeto_id_fkey(id, nome)';
+
+function prepararFiltrosEquipamento(p?: QP) {
+  const buscaRaw = typeof p?.busca === 'string' ? p.busca.trim() : '';
+  const termoBusca = buscaRaw.replace(/[,()*%\\]/g, '').trim();
+  const nucleoId = typeof p?.nucleoId === 'string' && p.nucleoId ? p.nucleoId : undefined;
+  const objetoId = typeof p?.objetoId === 'string' && p.objetoId ? p.objetoId : undefined;
+  const hasNucleoIds = Array.isArray(p?.nucleoIds);
+  const nucleoIdsLista = hasNucleoIds ? (p?.nucleoIds as string[]).filter(Boolean) : null;
+
+  let nucleosFiltro: string[] | null = null;
+  let vazio = false;
+  if (hasNucleoIds) {
+    if (!nucleoIdsLista || nucleoIdsLista.length === 0) {
+      if (!objetoId) vazio = true;
+      nucleosFiltro = [];
+    } else if (nucleoId) {
+      if (nucleoIdsLista.includes(nucleoId)) nucleosFiltro = [nucleoId];
+      else vazio = true;
+    } else {
+      nucleosFiltro = nucleoIdsLista;
+    }
+  } else if (nucleoId) {
+    nucleosFiltro = [nucleoId];
+  }
+
+  return {
+    vazio,
+    nucleosFiltro,
+    objetoId,
+    orBusca: termoBusca
+      ? `nome.ilike.%${termoBusca}%,categoria.ilike.%${termoBusca}%,nota_fiscal.ilike.%${termoBusca}%`
+      : null,
+    categoria: p?.categoria ? String(p.categoria) : undefined,
+  };
+}
+
+function aplicarFiltrosComunsEquipamento<
+  Q extends {
+    is: (col: string, val: null) => Q;
+    eq: (col: string, val: string) => Q;
+    in: (col: string, val: string[]) => Q;
+    or: (filters: string) => Q;
+  },
+>(qInicial: Q, f: ReturnType<typeof prepararFiltrosEquipamento>): Q {
+  let q = qInicial.is('deleted_at', null);
+  if (f.orBusca) q = q.or(f.orBusca);
+  if (f.categoria) q = q.eq('categoria', f.categoria);
+  if (f.nucleosFiltro !== null) {
+    if (f.nucleosFiltro.length > 0 && f.objetoId) {
+      q = q.or(`nucleo_id.in.(${f.nucleosFiltro.join(',')}),objeto_id.eq.${f.objetoId}`);
+    } else if (f.nucleosFiltro.length > 0) {
+      q = q.in('nucleo_id', f.nucleosFiltro);
+    } else if (f.objetoId) {
+      q = q.eq('objeto_id', f.objetoId);
+    }
+  } else if (f.objetoId) {
+    q = q.eq('objeto_id', f.objetoId);
+  }
+  return q;
+}
+
 export const equipamentosApi = {
   async list(p?: QP): Promise<Paginated<EquipamentoApi>> {
     const sb = await getSupabase();
     const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
-    let q = sb.from('equipamentos').select('*', { count: 'exact' }).is('deleted_at', null);
-    if (p?.busca) q = q.ilike('nome', `%${p.busca}%`);
-    if (p?.categoria) q = q.eq('categoria', String(p.categoria));
-    if (p?.conservacao) q = q.eq('conservacao', String(p.conservacao) as Database['public']['Enums']['estado_equipamento']);
-    if (p?.nucleoId) q = q.eq('nucleo_id', String(p.nucleoId));
+    const filtros = prepararFiltrosEquipamento(p);
+    if (filtros.vazio) {
+      return { data: [], total: 0, page, limit };
+    }
+
+    let q = sb.from('equipamentos').select(EQUIPAMENTO_SELECT, { count: 'exact' });
+    q = aplicarFiltrosComunsEquipamento(q, filtros);
+    if (p?.conservacao) {
+      q = q.eq(
+        'conservacao',
+        String(p.conservacao) as Database['public']['Enums']['estado_equipamento'],
+      );
+    }
     const { data, count, error } = await q.order('created_at', { ascending: false }).range(from, to);
     if (error) throw error;
     return { data: (data ?? []).map(mapEquipamento), total: count ?? 0, page, limit };
   },
+  async resumoGeral(p?: QP): Promise<{
+    total: number;
+    bonsOtimos: number;
+    regulares: number;
+    criticos: number;
+  }> {
+    const filtros = prepararFiltrosEquipamento(p);
+    if (filtros.vazio) {
+      return { total: 0, bonsOtimos: 0, regulares: 0, criticos: 0 };
+    }
+    const sb = await getSupabase();
+    const grupos = [
+      { key: 'total', estados: null as Database['public']['Enums']['estado_equipamento'][] | null },
+      { key: 'bonsOtimos', estados: ['otimo', 'bom'] as Database['public']['Enums']['estado_equipamento'][] },
+      { key: 'regulares', estados: ['regular'] as Database['public']['Enums']['estado_equipamento'][] },
+      { key: 'criticos', estados: ['ruim', 'inativo'] as Database['public']['Enums']['estado_equipamento'][] },
+    ] as const;
+
+    const counts = await Promise.all(
+      grupos.map(async (g) => {
+        let q = sb.from('equipamentos').select('id', { count: 'exact', head: true });
+        q = aplicarFiltrosComunsEquipamento(q, filtros);
+        if (g.estados) {
+          q = g.estados.length > 1 ? q.in('conservacao', g.estados) : q.eq('conservacao', g.estados[0]);
+        }
+        const { count, error } = await q;
+        if (error) throw error;
+        return [g.key, count ?? 0] as const;
+      }),
+    );
+    return Object.fromEntries(counts) as {
+      total: number;
+      bonsOtimos: number;
+      regulares: number;
+      criticos: number;
+    };
+  },
   async get(id: string): Promise<EquipamentoApi> {
     const sb = await getSupabase();
-    const { data, error } = await sb.from('equipamentos').select('*').eq('id', id).single();
+    const { data, error } = await sb
+      .from('equipamentos')
+      .select(EQUIPAMENTO_SELECT)
+      .eq('id', id)
+      .is('deleted_at', null)
+      .single();
     if (error) throw error;
     return mapEquipamento(data);
   },
   async create(body: Record<string, unknown>): Promise<EquipamentoApi> {
     const sb = createClient();
-    const { data, error } = await sb.from('equipamentos').insert(toEquipamentoRow(body)).select('*').single();
+    const { data, error } = await sb
+      .from('equipamentos')
+      .insert(toEquipamentoRow(body))
+      .select(EQUIPAMENTO_SELECT)
+      .single();
     if (error) throw error;
     return mapEquipamento(data);
   },
   async update(id: string, body: Record<string, unknown>): Promise<EquipamentoApi> {
     const sb = createClient();
-    const { data, error } = await sb.from('equipamentos').update(toEquipamentoRow(body)).eq('id', id).select('*').single();
+    const patch = toEquipamentoUpdatePatch(body);
+    if (Object.keys(patch).length === 0) {
+      return this.get(id);
+    }
+    const { data, error } = await sb
+      .from('equipamentos')
+      .update(patch)
+      .eq('id', id)
+      .is('deleted_at', null)
+      .select(EQUIPAMENTO_SELECT)
+      .single();
     if (error) throw error;
     return mapEquipamento(data);
   },
   async remove(id: string): Promise<void> {
     const sb = createClient();
-    const { error } = await sb.from('equipamentos').update({ deleted_at: new Date().toISOString() }).eq('id', id);
+    const { error } = await sb
+      .from('equipamentos')
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('id', id)
+      .is('deleted_at', null);
     if (error) throw error;
   },
 };
@@ -4041,6 +4183,22 @@ function toEquipamentoRow(b: Record<string, unknown>): Database['public']['Table
     fotos_keys: b.fotoUrl as string | null | undefined,
     observacao: b.observacao as string | null | undefined,
   };
+}
+
+function toEquipamentoUpdatePatch(b: Record<string, unknown>): Database['public']['Tables']['equipamentos']['Update'] {
+  const patch: Record<string, unknown> = {};
+  if ('nome' in b && b.nome !== undefined) patch.nome = b.nome;
+  if ('categoria' in b && b.categoria !== undefined) patch.categoria = b.categoria;
+  if ('quantidade' in b && b.quantidade !== undefined) patch.quantidade = b.quantidade;
+  if ('conservacao' in b && b.conservacao !== undefined) patch.conservacao = b.conservacao;
+  if ('nucleoId' in b && b.nucleoId !== undefined) patch.nucleo_id = uuidOrNull(b.nucleoId);
+  if ('objetoId' in b && b.objetoId !== undefined) patch.objeto_id = uuidOrNull(b.objetoId);
+  if ('notaFiscal' in b && b.notaFiscal !== undefined) patch.nota_fiscal = b.notaFiscal;
+  if ('dataAquisicao' in b && b.dataAquisicao !== undefined) patch.data_aquisicao = b.dataAquisicao;
+  if ('valorUnitario' in b && b.valorUnitario !== undefined) patch.valor_unitario = b.valorUnitario;
+  if ('fotoUrl' in b && b.fotoUrl !== undefined) patch.fotos_keys = b.fotoUrl;
+  if ('observacao' in b && b.observacao !== undefined) patch.observacao = b.observacao;
+  return patch as Database['public']['Tables']['equipamentos']['Update'];
 }
 
 // ── Inscrições ───────────────────────────────────────────────────────────

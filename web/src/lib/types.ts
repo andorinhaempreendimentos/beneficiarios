@@ -209,7 +209,7 @@ export type CategoriaEquipamento =
   | "Vestuário"
   | "Outros";
 
-export type ConservacaoEquipamento = "novo" | "bom" | "regular" | "ruim" | "inservivel";
+export type ConservacaoEquipamento = "otimo" | "bom" | "regular" | "ruim" | "inativo";
 
 export interface Equipamento {
   id: string;
