@@ -542,6 +542,7 @@ export interface FuncionarioApi {
   dataAdmissao?: string;
   dataDemissao?: string;
   nucleoId?: string;
+  nucleoNome?: string;
   alocadoEm?: string;
   criadoEm: string;
 }
@@ -936,11 +937,16 @@ function mapFuncionario(r: any): FuncionarioApi {
     registroConselho: r.registro_conselho ?? undefined,
     observacao: r.observacao ?? undefined,
     jornada: r.jornada ?? [],
-    fotoUrl: r.foto_url ?? undefined, status: r.status, funcao: r.funcao ?? undefined,
+    fotoUrl: r.foto_url ?? undefined,
+    status: r.status,
+    funcao: r.funcoes?.nome ?? r.funcao ?? undefined,
     funcaoId: r.funcao_id ?? undefined,
     professorResponsavel: r.professor_responsavel,
-    dataAdmissao: r.data_admissao ?? undefined, dataDemissao: r.data_demissao ?? undefined,
-    nucleoId: r.nucleo_id ?? undefined, alocadoEm: r.alocado_em ?? undefined,
+    dataAdmissao: r.data_admissao ?? undefined,
+    dataDemissao: r.data_demissao ?? undefined,
+    nucleoId: r.nucleo_id ?? undefined,
+    nucleoNome: r.nucleo?.identificacao ?? r.nucleo?.nome_local ?? undefined,
+    alocadoEm: r.alocado_em ?? undefined,
     criadoEm: r.created_at,
   };
 }
@@ -3494,26 +3500,169 @@ export const funcoesApi = {
 
 // ── Funcionários ─────────────────────────────────────────────────────────
 
+const FUNCIONARIO_SELECT = '*, funcoes:funcao_id(id, nome, perfil_id, permite_login, exige_conselho), nucleo:nucleos(id, identificacao, nome_local)';
+
+function resolverNucleoIdsFuncionarioFiltro(p?: QP): { ids: string[] | null; vazio: boolean } {
+  const nucleoId = typeof p?.nucleoId === 'string' && p.nucleoId ? p.nucleoId : undefined;
+  if (Array.isArray(p?.nucleoIds)) {
+    const lista = p.nucleoIds.filter(Boolean);
+    if (lista.length === 0) return { ids: [], vazio: true };
+    if (nucleoId) {
+      return lista.includes(nucleoId) ? { ids: [nucleoId], vazio: false } : { ids: [], vazio: true };
+    }
+    return { ids: lista, vazio: false };
+  }
+  if (nucleoId) return { ids: [nucleoId], vazio: false };
+  return { ids: null, vazio: false };
+}
+
+function montarOrBuscaFuncionario(rawBusca: unknown): string | null {
+  const buscaRaw = typeof rawBusca === 'string' ? rawBusca.trim() : '';
+  const termo = buscaRaw.replace(/[,()*%\\]/g, '').trim();
+  if (!termo) return null;
+  const clauses = new Set<string>([
+    `nome_completo.ilike.%${termo}%`,
+    `matricula.ilike.%${termo}%`,
+    `email.ilike.%${termo}%`,
+    `cpf.ilike.%${termo}%`,
+  ]);
+  const digitos = termo.replace(/\D/g, '');
+  if (digitos.length >= 3) {
+    clauses.add(`cpf.ilike.%${digitos}%`);
+    if (digitos.length >= 4) {
+      clauses.add(`cpf.ilike.%${buildCpfWildcard(digitos)}%`);
+    }
+    if (digitos.length === 11) {
+      const cpfFmt = `${digitos.slice(0, 3)}.${digitos.slice(3, 6)}.${digitos.slice(6, 9)}-${digitos.slice(9, 11)}`;
+      clauses.add(`cpf.ilike.%${cpfFmt}%`);
+    }
+  }
+  return Array.from(clauses).join(',');
+}
+
+function prepararFiltrosFuncionario(p?: QP) {
+  return {
+    nucleosFiltro: resolverNucleoIdsFuncionarioFiltro(p),
+    orBusca: montarOrBuscaFuncionario(p?.busca),
+    funcaoId: p?.funcaoId ? String(p.funcaoId) : undefined,
+    admissaoDe: p?.admissaoDe ? String(p.admissaoDe) : undefined,
+    admissaoAte: p?.admissaoAte ? String(p.admissaoAte) : undefined,
+  };
+}
+
+function aplicarFiltrosComunsFuncionario<
+  Q extends {
+    is: (col: string, val: null) => Q;
+    eq: (col: string, val: string) => Q;
+    in: (col: string, val: string[]) => Q;
+    gte: (col: string, val: string) => Q;
+    lte: (col: string, val: string) => Q;
+    or: (filters: string) => Q;
+  },
+>(qInicial: Q, f: ReturnType<typeof prepararFiltrosFuncionario>): Q {
+  let q = qInicial.is('deleted_at', null);
+  if (f.orBusca) q = q.or(f.orBusca);
+  if (f.funcaoId) q = q.eq('funcao_id', f.funcaoId);
+  if (f.nucleosFiltro.ids && f.nucleosFiltro.ids.length > 0) q = q.in('nucleo_id', f.nucleosFiltro.ids);
+  if (f.admissaoDe) q = q.gte('data_admissao', f.admissaoDe);
+  if (f.admissaoAte) q = q.lte('data_admissao', f.admissaoAte);
+  return q;
+}
+
 export const funcionariosApi = {
   async list(p?: QP): Promise<Paginated<FuncionarioApi>> {
     const sb = await getSupabase();
     const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
-    let q = sb.from('funcionarios').select('*, funcoes:funcao_id(id, nome, perfil_id, permite_login, exige_conselho)', { count: 'exact' }).is('deleted_at', null);
-    if (p?.busca) q = q.ilike('nome_completo', `%${p.busca}%`);
-    if (p?.funcaoId) q = q.eq('funcao_id', String(p.funcaoId));
+    const filtros = prepararFiltrosFuncionario(p);
+    if (filtros.nucleosFiltro.vazio) {
+      return { data: [], total: 0, page, limit };
+    }
+
+    let q = sb.from('funcionarios').select(FUNCIONARIO_SELECT, { count: 'exact' });
+    q = aplicarFiltrosComunsFuncionario(q, filtros);
     if (p?.status) {
       const valores = String(p.status).split(',').filter(Boolean);
       q = valores.length > 1 ? q.in('status', valores) : q.eq('status', valores[0]);
     }
-    if (p?.admissaoDe) q = q.gte('data_admissao', String(p.admissaoDe));
-    if (p?.admissaoAte) q = q.lte('data_admissao', String(p.admissaoAte));
     const { data, count, error } = await q.order('created_at', { ascending: false }).range(from, to);
     if (error) throw error;
     return { data: (data ?? []).map(mapFuncionario), total: count ?? 0, page, limit };
   },
+  async resumoGeral(p?: QP): Promise<{
+    total: number;
+    admitidos: number;
+    afastadosPendentes: number;
+    desligados: number;
+  }> {
+    const filtros = prepararFiltrosFuncionario(p);
+    if (filtros.nucleosFiltro.vazio) {
+      return { total: 0, admitidos: 0, afastadosPendentes: 0, desligados: 0 };
+    }
+    const sb = await getSupabase();
+    const grupos = [
+      { key: 'total', statuses: null as string[] | null },
+      { key: 'admitidos', statuses: ['ativo', 'contratado', 'voluntario'] },
+      { key: 'afastadosPendentes', statuses: ['pendente', 'licenca_medica', 'licenca_maternidade', 'afastado_inss'] },
+      { key: 'desligados', statuses: ['demitido'] },
+    ] as const;
+
+    const counts = await Promise.all(
+      grupos.map(async (g) => {
+        let q = sb.from('funcionarios').select('id', { count: 'exact', head: true });
+        q = aplicarFiltrosComunsFuncionario(q, filtros);
+        if (g.statuses) {
+          q = g.statuses.length > 1 ? q.in('status', g.statuses) : q.eq('status', g.statuses[0]);
+        }
+        const { count, error } = await q;
+        if (error) throw error;
+        return [g.key, count ?? 0] as const;
+      }),
+    );
+    return Object.fromEntries(counts) as {
+      total: number;
+      admitidos: number;
+      afastadosPendentes: number;
+      desligados: number;
+    };
+  },
+  async resumoVinculos(): Promise<{
+    grupoBeneficiarios: Array<{ grupoId: string; beneficiarioId: string }>;
+    nucleoBeneficiarios: Array<{ id: string; nucleoId?: string }>;
+  }> {
+    const sb = await getSupabase();
+    const [grupoRows, nucleoRows] = await Promise.all([
+      fetchAllInBatches<{ grupo_id: string; beneficiario_id: string }>((from, to) =>
+        sb
+          .from('beneficiario_grupos')
+          .select('grupo_id, beneficiario_id, beneficiarios!inner(id)')
+          .eq('status', 'ativo')
+          .is('deleted_at', null)
+          .is('beneficiarios.deleted_at', null)
+          .order('id', { ascending: true })
+          .range(from, to),
+      ),
+      fetchAllInBatches<{ id: string; nucleo_id: string | null }>((from, to) =>
+        sb
+          .from('beneficiarios')
+          .select('id, nucleo_id')
+          .is('deleted_at', null)
+          .order('id', { ascending: true })
+          .range(from, to),
+      ),
+    ]);
+    return {
+      grupoBeneficiarios: grupoRows.map((r) => ({ grupoId: r.grupo_id, beneficiarioId: r.beneficiario_id })),
+      nucleoBeneficiarios: nucleoRows.map((r) => ({ id: r.id, nucleoId: r.nucleo_id ?? undefined })),
+    };
+  },
   async get(id: string): Promise<FuncionarioApi> {
     const sb = await getSupabase();
-    const { data, error } = await sb.from('funcionarios').select('*, funcoes:funcao_id(id, nome, perfil_id, permite_login, exige_conselho)').eq('id', id).single();
+    const { data, error } = await sb
+      .from('funcionarios')
+      .select(FUNCIONARIO_SELECT)
+      .eq('id', id)
+      .is('deleted_at', null)
+      .single();
     if (error) throw error;
     const { data: jornadasDb } = await sb.from('funcionario_jornada').select('*').eq('funcionario_id', id).eq('ativo', true);
     const diaNumToNome: Record<number, string> = {
@@ -3584,8 +3733,28 @@ export const funcionariosApi = {
   },
   async update(id: string, body: Record<string, unknown>): Promise<FuncionarioApi> {
     const sb = createClient();
-    const { data, error } = await sb.from('funcionarios').update(toFuncionarioRow(body)).eq('id', id).select('*').single();
-    if (error) throw error;
+    const patch = toFuncionarioUpdatePatch(body);
+    let data: any;
+    if (Object.keys(patch).length > 0) {
+      const res = await sb
+        .from('funcionarios')
+        .update(patch)
+        .eq('id', id)
+        .is('deleted_at', null)
+        .select(FUNCIONARIO_SELECT)
+        .single();
+      if (res.error) throw res.error;
+      data = res.data;
+    } else {
+      const res = await sb
+        .from('funcionarios')
+        .select(FUNCIONARIO_SELECT)
+        .eq('id', id)
+        .is('deleted_at', null)
+        .single();
+      if (res.error) throw res.error;
+      data = res.data;
+    }
     if (body.jornada && Array.isArray(body.jornada)) {
       const diaNomeToNum: Record<string, number> = {
         "Segunda": 1, "Terça": 2, "Quarta": 3, "Quinta": 4, "Sexta": 5, "Sábado": 6, "Domingo": 0
@@ -3723,6 +3892,28 @@ function toFuncionarioRow(b: Record<string, unknown>): Database['public']['Table
     registro_conselho: b.registroConselho as string | null | undefined,
     remuneracao: b.remuneracao as number | null | undefined,
   } as any;
+}
+
+function toFuncionarioUpdatePatch(b: Record<string, unknown>): Database['public']['Tables']['funcionarios']['Update'] {
+  const patch: Record<string, unknown> = {};
+  if ('matricula' in b && b.matricula !== undefined) patch.matricula = b.matricula;
+  if ('nomeCompleto' in b && b.nomeCompleto !== undefined) patch.nome_completo = b.nomeCompleto;
+  if ('fotoUrl' in b && b.fotoUrl !== undefined) patch.foto_url = b.fotoUrl;
+  if ('status' in b && b.status !== undefined) patch.status = b.status;
+  if ('funcaoId' in b && b.funcaoId !== undefined) patch.funcao_id = uuidOrNull(b.funcaoId);
+  if ('professorResponsavel' in b && b.professorResponsavel !== undefined) patch.professor_responsavel = b.professorResponsavel;
+  if ('dataAdmissao' in b && b.dataAdmissao !== undefined) patch.data_admissao = b.dataAdmissao;
+  if ('dataDemissao' in b && b.dataDemissao !== undefined) patch.data_demissao = b.dataDemissao;
+  if ('nucleoId' in b && b.nucleoId !== undefined) patch.nucleo_id = uuidOrNull(b.nucleoId);
+  if ('alocadoEm' in b && b.alocadoEm !== undefined) patch.alocado_em = b.alocadoEm;
+  if ('cpf' in b && b.cpf !== undefined) patch.cpf = b.cpf;
+  if ('celular' in b && b.celular !== undefined) patch.celular = b.celular;
+  if ('email' in b && b.email !== undefined) patch.email = b.email;
+  if ('dataNascimento' in b && b.dataNascimento !== undefined) patch.data_nascimento = b.dataNascimento;
+  if ('conselho' in b && b.conselho !== undefined) patch.conselho = b.conselho;
+  if ('registroConselho' in b && b.registroConselho !== undefined) patch.registro_conselho = b.registroConselho;
+  if ('remuneracao' in b && b.remuneracao !== undefined) patch.remuneracao = b.remuneracao;
+  return patch as Database['public']['Tables']['funcionarios']['Update'];
 }
 
 

@@ -4,42 +4,50 @@ import { useState, useRef, useEffect } from "react";
 import { ChevronDown, Check } from "lucide-react";
 import { Badge } from "@/components/ui";
 import { funcionariosApi } from "@/lib/api/services";
-import { statusFuncionarioTone, statusFuncionarioLabel } from "@/lib/status";
+import {
+  STATUS_FUNCIONARIO_OPCOES,
+  statusFuncionarioTone,
+  statusFuncionarioLabel,
+} from "@/lib/status";
+import { getMensagemErro } from "@/lib/utils";
 import type { StatusFuncionario } from "@/lib/types";
 import { useToast } from "@/components/providers/ToastProvider";
 
-const OPCOES: { value: StatusFuncionario; label: string; tone: "zinc" | "sky" | "green" | "red" | "amber" }[] = [
-  { value: "contratado", label: "Contratado", tone: "green" },
-  { value: "voluntario", label: "Voluntário", tone: "sky" },
-  { value: "pendente", label: "Pendente", tone: "amber" },
-  { value: "demitido", label: "Demitido", tone: "red" },
-];
+const DOT_CLASS: Record<StatusFuncionario, string> = {
+  ativo: "bg-green-500",
+  contratado: "bg-green-500",
+  voluntario: "bg-sky-500",
+  pendente: "bg-amber-500",
+  licenca_medica: "bg-violet-500",
+  licenca_maternidade: "bg-violet-500",
+  afastado_inss: "bg-violet-500",
+  demitido: "bg-red-500",
+};
 
 interface StatusFuncionarioBadgeProps {
   funcionarioId: string;
   statusAtual?: string | null;
+  disabled?: boolean;
   onStatusChange?: (novoStatus: StatusFuncionario) => void;
 }
 
 export function StatusFuncionarioBadge({
   funcionarioId,
   statusAtual,
+  disabled = false,
   onStatusChange,
 }: StatusFuncionarioBadgeProps) {
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [statusState, setStatusState] = useState<StatusFuncionario>(
-    (statusAtual as StatusFuncionario) || "contratado"
-  );
+  const baseStatus = ((statusAtual as StatusFuncionario | undefined) || "ativo") as StatusFuncionario;
+  const [override, setOverride] = useState<{ base: StatusFuncionario; value: StatusFuncionario } | null>(null);
+  const statusState = override && override.base === baseStatus ? override.value : baseStatus;
 
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (statusAtual) setStatusState(statusAtual as StatusFuncionario);
-  }, [statusAtual]);
-
-  useEffect(() => {
+    if (!open) return;
     function handleClickOutside(e: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -47,14 +55,13 @@ export function StatusFuncionarioBadge({
     }
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  }, [open]);
 
   async function handleSelect(novoStatus: StatusFuncionario) {
     setOpen(false);
-    if (novoStatus === statusState) return;
+    if (disabled || novoStatus === statusState) return;
 
-    const statusAntigo = statusState;
-    setStatusState(novoStatus);
+    setOverride({ base: baseStatus, value: novoStatus });
     setLoading(true);
 
     try {
@@ -63,9 +70,9 @@ export function StatusFuncionarioBadge({
         `Status do funcionário alterado para ${statusFuncionarioLabel[novoStatus] ?? novoStatus}!`
       );
       if (onStatusChange) onStatusChange(novoStatus);
-    } catch (err: any) {
-      setStatusState(statusAntigo);
-      toast.error(err?.message || "Erro ao alterar status do funcionário.");
+    } catch (err: unknown) {
+      setOverride(null);
+      toast.error(getMensagemErro(err, "Erro ao alterar status do funcionário."));
     } finally {
       setLoading(false);
     }
@@ -73,6 +80,10 @@ export function StatusFuncionarioBadge({
 
   const tone = statusFuncionarioTone[statusState] ?? "zinc";
   const label = statusFuncionarioLabel[statusState] ?? statusState;
+
+  if (disabled) {
+    return <Badge tone={tone}>{label}</Badge>;
+  }
 
   return (
     <div className="relative inline-block text-left" ref={containerRef}>
@@ -92,11 +103,11 @@ export function StatusFuncionarioBadge({
       </button>
 
       {open && (
-        <div className="absolute right-0 z-50 mt-1.5 w-40 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg ring-1 ring-black/5 animate-in fade-in-50 zoom-in-95">
+        <div className="absolute right-0 z-50 mt-1.5 w-48 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg ring-1 ring-black/5 animate-in fade-in-50 zoom-in-95">
           <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 px-2 py-1">
             Status do Colaborador
           </div>
-          {OPCOES.map((op) => {
+          {STATUS_FUNCIONARIO_OPCOES.map((op) => {
             const isSelected = op.value === statusState;
             return (
               <button
@@ -110,17 +121,7 @@ export function StatusFuncionarioBadge({
                 }`}
               >
                 <div className="flex items-center gap-2">
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      op.value === "contratado"
-                        ? "bg-green-500"
-                        : op.value === "voluntario"
-                        ? "bg-sky-500"
-                        : op.value === "pendente"
-                        ? "bg-amber-500"
-                        : "bg-red-500"
-                    }`}
-                  />
+                  <span className={`h-2 w-2 rounded-full ${DOT_CLASS[op.value] ?? "bg-zinc-400"}`} />
                   <span>{op.label}</span>
                 </div>
                 {isSelected && <Check className="h-3.5 w-3.5 text-sky-600" />}

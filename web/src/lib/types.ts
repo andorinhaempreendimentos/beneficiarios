@@ -45,6 +45,7 @@ export interface Usuario {
 }
 
 export type StatusFuncionario =
+  | "ativo"
   | "contratado"
   | "voluntario"
   | "demitido"

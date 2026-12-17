@@ -70,6 +70,7 @@ export const statusInscricaoTone: Record<StatusInscricao, Tone> = {
 };
 
 export const statusFuncionarioLabel: Record<StatusFuncionario, string> = {
+  ativo: "Ativo",
   contratado: "Contratado",
   voluntario: "Voluntário",
   demitido: "Demitido",
@@ -80,6 +81,7 @@ export const statusFuncionarioLabel: Record<StatusFuncionario, string> = {
 };
 
 export const statusFuncionarioTone: Record<StatusFuncionario, Tone> = {
+  ativo: "green",
   contratado: "green",
   voluntario: "sky",
   demitido: "red",
@@ -88,6 +90,10 @@ export const statusFuncionarioTone: Record<StatusFuncionario, Tone> = {
   licenca_maternidade: "violet",
   afastado_inss: "violet",
 };
+
+export const STATUS_FUNCIONARIO_OPCOES = (
+  Object.keys(statusFuncionarioLabel) as StatusFuncionario[]
+).map((value) => ({ value, label: statusFuncionarioLabel[value] }));
 
 export const statusObjetoLabel: Record<StatusObjeto, string> = {
   ativo: "Ativo",
