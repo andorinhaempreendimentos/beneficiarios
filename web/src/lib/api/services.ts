@@ -3569,7 +3569,7 @@ export const funcoesApi = {
 
 // ── Funcionários ─────────────────────────────────────────────────────────
 
-const FUNCIONARIO_SELECT = '*, funcoes:funcao_id(id, nome, perfil_id, permite_login, exige_conselho), nucleo:nucleos(id, identificacao, nome_local)';
+const FUNCIONARIO_SELECT = '*, funcoes:funcao_id(id, nome, perfil_id, permite_login, exige_conselho), nucleo:nucleos!funcionarios_nucleo_id_fkey(id, identificacao, nome_local)';
 
 function resolverNucleoIdsFuncionarioFiltro(p?: QP): { ids: string[] | null; vazio: boolean } {
   const nucleoId = typeof p?.nucleoId === 'string' && p.nucleoId ? p.nucleoId : undefined;
