@@ -86,6 +86,7 @@ export type TermoEntregaApi = {
   movimentacaoId: string;
   recebedorTipo: 'funcionario' | 'beneficiario';
   recebedorId: string;
+  recebedorNome?: string;
   entregadorId: string;
   dataEntrega: string;
   dataDevolucaoPrev: string | null;
@@ -94,6 +95,14 @@ export type TermoEntregaApi = {
   assinaturaUrl: string | null;
   observacoes: string | null;
   criadoEm: string;
+  entregador?: { nome: string };
+  movimentacao?: {
+    nucleoId: string;
+    quantidade: number;
+    tipo: string;
+    material?: { nome: string; unidadeMedida: string };
+    nucleo?: { identificacao: string };
+  };
 };
 
 function mapMaterial(r: any): MaterialApi {
@@ -143,11 +152,35 @@ function mapMovimentacao(r: any): MovimentacaoEstoqueApi {
   };
 }
 function mapTermoEntrega(r: any): TermoEntregaApi {
+  const movRaw = r.movimentacao;
+  const matRaw = movRaw?.material || movRaw?.materiais;
+  const nucRaw = movRaw?.nucleo || movRaw?.nucleos;
+  const entRaw = r.entregador || r.funcionarios;
   return {
-    id: r.id, movimentacaoId: r.movimentacao_id, recebedorTipo: r.recebedor_tipo,
-    recebedorId: r.recebedor_id, entregadorId: r.entregador_id, dataEntrega: r.data_entrega,
-    dataDevolucaoPrev: r.data_devolucao_prev ?? null, dataDevolucaoReal: r.data_devolucao_real ?? null,
-    status: r.status, assinaturaUrl: r.assinatura_url ?? null, observacoes: r.observacoes ?? null, criadoEm: r.created_at,
+    id: r.id,
+    movimentacaoId: r.movimentacao_id,
+    recebedorTipo: r.recebedor_tipo,
+    recebedorId: r.recebedor_id,
+    entregadorId: r.entregador_id,
+    dataEntrega: r.data_entrega,
+    dataDevolucaoPrev: r.data_devolucao_prev ?? null,
+    dataDevolucaoReal: r.data_devolucao_real ?? null,
+    status: r.status,
+    assinaturaUrl: r.assinatura_url ?? null,
+    observacoes: r.observacoes ?? null,
+    criadoEm: r.created_at,
+    entregador: entRaw ? { nome: entRaw.nome_completo ?? entRaw.nome } : undefined,
+    movimentacao: movRaw
+      ? {
+          nucleoId: movRaw.nucleo_id,
+          quantidade: movRaw.quantidade,
+          tipo: movRaw.tipo,
+          material: matRaw
+            ? { nome: matRaw.nome, unidadeMedida: matRaw.unidade_medida }
+            : undefined,
+          nucleo: nucRaw ? { identificacao: nucRaw.identificacao } : undefined,
+        }
+      : undefined,
   };
 }
 
@@ -431,6 +464,134 @@ export const movimentacoesEstoqueApi = {
   },
 };
 
+const TERMO_ENTREGA_SELECT_FIELDS =
+  '*, movimentacao:movimentacoes_estoque!termos_entrega_movimentacao_id_fkey(id, nucleo_id, quantidade, tipo, material:materiais!movimentacoes_estoque_material_id_fkey(nome, unidade_medida), nucleo:nucleos!movimentacoes_estoque_nucleo_id_fkey(identificacao)), entregador:funcionarios!termos_entrega_entregador_id_fkey(nome_completo)';
+
+const TERMO_ENTREGA_SELECT_INNER =
+  '*, movimentacao:movimentacoes_estoque!termos_entrega_movimentacao_id_fkey!inner(id, nucleo_id, quantidade, tipo, material:materiais!movimentacoes_estoque_material_id_fkey(nome, unidade_medida), nucleo:nucleos!movimentacoes_estoque_nucleo_id_fkey(identificacao)), entregador:funcionarios!termos_entrega_entregador_id_fkey(nome_completo)';
+
+async function enriquecerRecebedoresTermos(
+  sb: any,
+  itens: TermoEntregaApi[],
+): Promise<TermoEntregaApi[]> {
+  if (itens.length === 0) return itens;
+  const funcIds = Array.from(
+    new Set(itens.filter((t) => t.recebedorTipo === 'funcionario').map((t) => t.recebedorId)),
+  );
+  const benIds = Array.from(
+    new Set(itens.filter((t) => t.recebedorTipo === 'beneficiario').map((t) => t.recebedorId)),
+  );
+  const funcMap = new Map<string, string>();
+  const benMap = new Map<string, string>();
+
+  try {
+    await Promise.all([
+      funcIds.length > 0
+        ? sb
+            .from('funcionarios')
+            .select('id, nome_completo')
+            .in('id', funcIds)
+            .then(({ data }: { data?: Array<{ id: string; nome_completo: string }> }) => {
+              for (const row of data ?? []) funcMap.set(row.id, row.nome_completo);
+            })
+        : Promise.resolve(),
+      benIds.length > 0
+        ? sb
+            .from('beneficiarios')
+            .select('id, nome_completo, nome_social')
+            .in('id', benIds)
+            .then(
+              ({
+                data,
+              }: {
+                data?: Array<{ id: string; nome_completo: string; nome_social?: string | null }>;
+              }) => {
+                for (const row of data ?? []) {
+                  benMap.set(row.id, row.nome_social || row.nome_completo);
+                }
+              },
+            )
+        : Promise.resolve(),
+    ]);
+  } catch {
+    // Fallback silencioso se o perfil não puder ler funcionários/beneficiários diretamente
+  }
+
+  return itens.map((t) => {
+    const nome =
+      t.recebedorTipo === 'funcionario'
+        ? funcMap.get(t.recebedorId)
+        : benMap.get(t.recebedorId);
+    return nome ? { ...t, recebedorNome: nome } : t;
+  });
+}
+
+async function resolverBuscaIdsTermos(sb: any, busca?: unknown): Promise<{
+  term: string;
+  funcIds: string[];
+  benIds: string[];
+} | null> {
+  if (!busca) return null;
+  const term = String(busca).trim().replace(/[(),%]/g, '');
+  if (!term) return null;
+  const funcIds: string[] = [];
+  const benIds: string[] = [];
+  try {
+    const [fRes, bRes] = await Promise.all([
+      sb.from('funcionarios').select('id').ilike('nome_completo', `%${term}%`).limit(50),
+      sb
+        .from('beneficiarios')
+        .select('id')
+        .or(`nome_completo.ilike.%${term}%,nome_social.ilike.%${term}%`)
+        .limit(50),
+    ]);
+    for (const r of fRes.data ?? []) funcIds.push(r.id);
+    for (const r of bRes.data ?? []) benIds.push(r.id);
+  } catch {
+    // Busca apenas em observações se não puder consultar pessoas
+  }
+  return { term, funcIds, benIds };
+}
+
+function aplicarFiltrosTermos(
+  q: any,
+  p: QP | undefined,
+  nucleosIds: string[] | null,
+  buscaInfo: { term: string; funcIds: string[]; benIds: string[] } | null,
+  incluirStatus = true,
+) {
+  let query = q;
+  if (nucleosIds && nucleosIds.length > 0) {
+    query = query.in('movimentacao.nucleo_id', nucleosIds);
+  }
+  if (incluirStatus && p?.status) query = query.eq('status', p.status as string);
+  if (p?.recebedorTipo) query = query.eq('recebedor_tipo', p.recebedorTipo as string);
+  if (p?.recebedorId) query = query.eq('recebedor_id', p.recebedorId as string);
+  if (p?.dataInicio) {
+    const raw = String(p.dataInicio).trim();
+    const inicio = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T00:00:00-03:00` : raw;
+    query = query.gte('data_entrega', inicio);
+  }
+  if (p?.dataFim) {
+    const raw = String(p.dataFim).trim();
+    const fim = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T23:59:59.999-03:00` : raw;
+    query = query.lte('data_entrega', fim);
+  }
+  if (buscaInfo) {
+    const conds = [`observacoes.ilike.%${buscaInfo.term}%`];
+    const pessoasIds = Array.from(new Set([...buscaInfo.funcIds, ...buscaInfo.benIds]));
+    if (pessoasIds.length > 0) {
+      const lista = pessoasIds.join(',');
+      conds.push(`recebedor_id.in.(${lista})`);
+    }
+    if (buscaInfo.funcIds.length > 0) {
+      conds.push(`entregador_id.in.(${buscaInfo.funcIds.join(',')})`);
+    }
+    query = query.or(conds.join(','));
+  }
+  return query;
+}
+
 export const termosEntregaApi = {
   async list(p?: QP): Promise<Paginated<TermoEntregaApi>> {
     const sb = await getSupabase();
@@ -440,26 +601,79 @@ export const termosEntregaApi = {
       return { data: [], total: 0, page, limit };
     }
 
-    const selectStr =
-      nucleosFiltro.ids && nucleosFiltro.ids.length > 0
-        ? '*, movimentacao:movimentacoes_estoque!termos_entrega_movimentacao_id_fkey!inner(nucleo_id)'
-        : '*';
+    const comNucleos = Boolean(nucleosFiltro.ids && nucleosFiltro.ids.length > 0);
+    const selectStr = comNucleos ? TERMO_ENTREGA_SELECT_INNER : TERMO_ENTREGA_SELECT_FIELDS;
+    const buscaInfo = await resolverBuscaIdsTermos(sb, p?.busca);
 
-    let q = (sb as any).from('termos_entrega').select(selectStr, { count: 'exact' });
-    if (nucleosFiltro.ids && nucleosFiltro.ids.length > 0) {
-      q = q.in('movimentacao.nucleo_id', nucleosFiltro.ids);
-    }
-    if (p?.status) q = q.eq('status', p.status as string);
-    if (p?.recebedorId) q = q.eq('recebedor_id', p.recebedorId as string);
+    const q = aplicarFiltrosTermos(
+      (sb as any).from('termos_entrega').select(selectStr, { count: 'exact' }),
+      p,
+      nucleosFiltro.ids,
+      buscaInfo,
+      true,
+    );
     const { data, count, error } = await q.order('data_entrega', { ascending: false }).range(from, to);
     if (error) throw error;
-    return { data: (data ?? []).map(mapTermoEntrega), total: count ?? 0, page, limit };
+    const mapeados = (data ?? []).map(mapTermoEntrega);
+    const enriquecidos = await enriquecerRecebedoresTermos(sb, mapeados);
+    return { data: enriquecidos, total: count ?? 0, page, limit };
+  },
+  async resumo(p?: QP): Promise<{
+    total: number;
+    abertos: number;
+    atrasados: number;
+    devolvidos: number;
+  }> {
+    const nucleosFiltro = resolverNucleoIdsEstoque(p);
+    if (nucleosFiltro.vazio) {
+      return { total: 0, abertos: 0, atrasados: 0, devolvidos: 0 };
+    }
+
+    const sb = await getSupabase();
+    const comNucleos = Boolean(nucleosFiltro.ids && nucleosFiltro.ids.length > 0);
+    const selectStr = comNucleos
+      ? 'id, movimentacao:movimentacoes_estoque!termos_entrega_movimentacao_id_fkey!inner(nucleo_id)'
+      : 'id';
+    const buscaInfo = await resolverBuscaIdsTermos(sb, p?.busca);
+
+    const base = (extra?: (q: any) => any) => {
+      const q = aplicarFiltrosTermos(
+        (sb as any).from('termos_entrega').select(selectStr, { count: 'exact', head: true }),
+        p,
+        nucleosFiltro.ids,
+        buscaInfo,
+        false,
+      );
+      return extra ? extra(q) : q;
+    };
+
+    const [resTotal, resAbertos, resAtrasados, resDevolvidos] = await Promise.all([
+      base(),
+      base((q) => q.in('status', ['pendente', 'entregue'])),
+      base((q) => q.eq('status', 'atrasado')),
+      base((q) => q.eq('status', 'devolvido')),
+    ]);
+    if (resTotal.error) throw resTotal.error;
+    if (resAbertos.error) throw resAbertos.error;
+    if (resAtrasados.error) throw resAtrasados.error;
+    if (resDevolvidos.error) throw resDevolvidos.error;
+    return {
+      total: resTotal.count ?? 0,
+      abertos: resAbertos.count ?? 0,
+      atrasados: resAtrasados.count ?? 0,
+      devolvidos: resDevolvidos.count ?? 0,
+    };
   },
   async get(id: string): Promise<TermoEntregaApi> {
     const sb = await getSupabase();
-    const { data, error } = await (sb as any).from('termos_entrega').select('*').eq('id', id).single();
+    const { data, error } = await (sb as any)
+      .from('termos_entrega')
+      .select(TERMO_ENTREGA_SELECT_FIELDS)
+      .eq('id', id)
+      .single();
     if (error) throw error;
-    return mapTermoEntrega(data);
+    const [enriquecido] = await enriquecerRecebedoresTermos(sb, [mapTermoEntrega(data)]);
+    return enriquecido;
   },
   async create(body: Record<string, unknown>): Promise<TermoEntregaApi> {
     const sb = createClient();
@@ -471,16 +685,28 @@ export const termosEntregaApi = {
       data_devolucao_prev: (body.dataDevolucaoPrev as string | null) ?? null,
       assinatura_url: (body.assinaturaUrl as string | null) ?? null,
       observacoes: (body.observacoes as string | null) ?? null, status: 'pendente',
-    }).select('*').single();
+    }).select(TERMO_ENTREGA_SELECT_FIELDS).single();
     if (error) throw error;
-    return mapTermoEntrega(data);
+    const [enriquecido] = await enriquecerRecebedoresTermos(sb, [mapTermoEntrega(data)]);
+    return enriquecido;
   },
   async devolver(id: string, assinaturaUrl?: string): Promise<TermoEntregaApi> {
     const sb = createClient();
-    const { data, error } = await (sb as any).from('termos_entrega').update({
-      status: 'devolvido', data_devolucao_real: new Date().toISOString(), assinatura_url: assinaturaUrl ?? null,
-    }).eq('id', id).select('*').single();
+    const patch: Record<string, unknown> = {
+      status: 'devolvido',
+      data_devolucao_real: new Date().toISOString(),
+    };
+    if (assinaturaUrl !== undefined) {
+      patch.assinatura_url = assinaturaUrl || null;
+    }
+    const { data, error } = await (sb as any)
+      .from('termos_entrega')
+      .update(patch)
+      .eq('id', id)
+      .select(TERMO_ENTREGA_SELECT_FIELDS)
+      .single();
     if (error) throw error;
-    return mapTermoEntrega(data);
+    const [enriquecido] = await enriquecerRecebedoresTermos(sb, [mapTermoEntrega(data)]);
+    return enriquecido;
   },
 };
