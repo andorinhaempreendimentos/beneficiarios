@@ -325,6 +325,36 @@ export const estoqueNucleosApi = {
   },
 };
 
+function aplicarFiltrosMovimentacoes(
+  q: any,
+  p: QP | undefined,
+  nucleosIds: string[] | null,
+  incluirTipo = true,
+) {
+  let query = q;
+  if (nucleosIds && nucleosIds.length > 0) {
+    const lista = nucleosIds.join(',');
+    query = query.or(`nucleo_id.in.(${lista}),destino_nucleo_id.in.(${lista})`);
+  }
+  if (p?.materialId) query = query.eq('material_id', p.materialId as string);
+  if (incluirTipo && p?.tipo) query = query.eq('tipo', p.tipo as string);
+  if (p?.dataInicio) {
+    const raw = String(p.dataInicio).trim();
+    const inicio = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T00:00:00-03:00` : raw;
+    query = query.gte('data_movimentacao', inicio);
+  }
+  if (p?.dataFim) {
+    const raw = String(p.dataFim).trim();
+    const fim = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T23:59:59.999-03:00` : raw;
+    query = query.lte('data_movimentacao', fim);
+  }
+  if (p?.busca) {
+    const term = String(p.busca).trim().replace(/[(),%]/g, '');
+    if (term) query = query.or(`motivo.ilike.%${term}%,observacoes.ilike.%${term}%`);
+  }
+  return query;
+}
+
 export const movimentacoesEstoqueApi = {
   async list(p?: QP): Promise<Paginated<MovimentacaoEstoqueApi>> {
     const sb = await getSupabase();
@@ -334,16 +364,54 @@ export const movimentacoesEstoqueApi = {
       return { data: [], total: 0, page, limit };
     }
 
-    let q = (sb as any).from('movimentacoes_estoque').select(MOVIMENTACAO_SELECT, { count: 'exact' });
-    if (nucleosFiltro.ids && nucleosFiltro.ids.length > 0) {
-      const lista = nucleosFiltro.ids.join(',');
-      q = q.or(`nucleo_id.in.(${lista}),destino_nucleo_id.in.(${lista})`);
-    }
-    if (p?.materialId) q = q.eq('material_id', p.materialId as string);
-    if (p?.tipo) q = q.eq('tipo', p.tipo as string);
+    const q = aplicarFiltrosMovimentacoes(
+      (sb as any).from('movimentacoes_estoque').select(MOVIMENTACAO_SELECT, { count: 'exact' }),
+      p,
+      nucleosFiltro.ids,
+      true,
+    );
     const { data, count, error } = await q.order('data_movimentacao', { ascending: false }).range(from, to);
     if (error) throw error;
     return { data: (data ?? []).map(mapMovimentacao), total: count ?? 0, page, limit };
+  },
+  async resumo(p?: QP): Promise<{
+    total: number;
+    entradas: number;
+    saidasBaixas: number;
+    transferencias: number;
+  }> {
+    const nucleosFiltro = resolverNucleoIdsEstoque(p);
+    if (nucleosFiltro.vazio) {
+      return { total: 0, entradas: 0, saidasBaixas: 0, transferencias: 0 };
+    }
+
+    const sb = await getSupabase();
+    const base = (extra?: (q: any) => any) => {
+      const q = aplicarFiltrosMovimentacoes(
+        (sb as any).from('movimentacoes_estoque').select('id', { count: 'exact', head: true }),
+        p,
+        nucleosFiltro.ids,
+        false,
+      );
+      return extra ? extra(q) : q;
+    };
+
+    const [resTotal, resEntradas, resSaidas, resTransf] = await Promise.all([
+      base(),
+      base((q) => q.eq('tipo', 'entrada')),
+      base((q) => q.in('tipo', ['saida', 'perda', 'dano'])),
+      base((q) => q.eq('tipo', 'transferencia')),
+    ]);
+    if (resTotal.error) throw resTotal.error;
+    if (resEntradas.error) throw resEntradas.error;
+    if (resSaidas.error) throw resSaidas.error;
+    if (resTransf.error) throw resTransf.error;
+    return {
+      total: resTotal.count ?? 0,
+      entradas: resEntradas.count ?? 0,
+      saidasBaixas: resSaidas.count ?? 0,
+      transferencias: resTransf.count ?? 0,
+    };
   },
   async create(body: Record<string, unknown>): Promise<MovimentacaoEstoqueApi> {
     const sb = createClient();
