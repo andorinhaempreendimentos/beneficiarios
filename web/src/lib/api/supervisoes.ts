@@ -6,8 +6,9 @@ async function getSupabase() {
   if (typeof window === 'undefined') {
     try {
       const cookieStore = await require('next/headers').cookies();
-      const url = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://qrzszjogxrrjqjkoowoi.supabase.co';
-      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_AoXvaZk10chLPIIwIWIskA_s4z1xCUY';
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      if (!url || !key) throw new Error('Variáveis NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY ausentes.');
       return createServerClient(url, key, {
         cookies: { getAll() { return cookieStore.getAll(); }, setAll() {} },
       });
@@ -95,28 +96,134 @@ function mapSupervisao(r: any): SupervisaoApi {
   };
 }
 
+const SUPERVISAO_SELECT =
+  '*, nucleos!supervisoes_nucleo_id_fkey(identificacao, regiao), funcionarios!supervisoes_coordenador_id_fkey(nome_completo), supervisoes_fotos(*)';
+
+function resolverNucleoIdsSupervisao(p?: QP): { ids: string[] | null; vazio: boolean } {
+  const nucleoId = typeof p?.nucleoId === 'string' && p.nucleoId ? p.nucleoId : undefined;
+  if (Array.isArray(p?.nucleoIds)) {
+    const lista = p.nucleoIds.filter(Boolean) as string[];
+    if (lista.length === 0) return { ids: [], vazio: true };
+    if (nucleoId) {
+      return lista.includes(nucleoId) ? { ids: [nucleoId], vazio: false } : { ids: [], vazio: true };
+    }
+    return { ids: lista, vazio: false };
+  }
+  if (nucleoId) return { ids: [nucleoId], vazio: false };
+  return { ids: null, vazio: false };
+}
+
+async function resolverBuscaSupervisoes(sb: any, busca?: unknown): Promise<{
+  term: string;
+  funcIds: string[];
+} | null> {
+  if (!busca) return null;
+  const term = String(busca).trim().replace(/[(),%]/g, '');
+  if (!term) return null;
+  const funcIds: string[] = [];
+  try {
+    const { data } = await sb
+      .from('funcionarios')
+      .select('id')
+      .ilike('nome_completo', `%${term}%`)
+      .limit(50);
+    for (const r of data ?? []) funcIds.push(r.id);
+  } catch {
+    // Segue busca textual direta nas observações/atividades caso não leia funcionários
+  }
+  return { term, funcIds };
+}
+
+function aplicarFiltrosSupervisoes(
+  q: any,
+  p: QP | undefined,
+  nucleosIds: string[] | null,
+  buscaInfo: { term: string; funcIds: string[] } | null,
+  incluirStatus = true,
+) {
+  let query = q.is('deleted_at', null);
+  if (nucleosIds && nucleosIds.length > 0) {
+    query = nucleosIds.length === 1 ? query.eq('nucleo_id', nucleosIds[0]) : query.in('nucleo_id', nucleosIds);
+  }
+  if (p?.coordenadorId) query = query.eq('coordenador_id', p.coordenadorId as string);
+  if (incluirStatus && p?.status) query = query.eq('status', p.status as string);
+  if (p?.dataInicio) query = query.gte('data_supervisao', p.dataInicio as string);
+  if (p?.dataFim) query = query.lte('data_supervisao', p.dataFim as string);
+  if (buscaInfo) {
+    const t = buscaInfo.term;
+    const conds = [
+      `observacoes_gerais.ilike.%${t}%`,
+      `atividade_desenvolvida.ilike.%${t}%`,
+      `orientacoes_professor.ilike.%${t}%`,
+      `providencias_necessarias.ilike.%${t}%`,
+    ];
+    if (buscaInfo.funcIds.length > 0) {
+      conds.push(`coordenador_id.in.(${buscaInfo.funcIds.join(',')})`);
+    }
+    query = query.or(conds.join(','));
+  }
+  return query;
+}
+
 export const supervisoesApi = {
   async list(p?: QP): Promise<Paginated<SupervisaoApi>> {
     const sb = await getSupabase();
     const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
-    let q = (sb as any).from('supervisoes')
-      .select('*, nucleos(identificacao, regiao), funcionarios(nome_completo), supervisoes_fotos(*)', { count: 'exact' })
-      .is('deleted_at', null);
-    if (p?.nucleoId) q = q.eq('nucleo_id', p.nucleoId as string);
-    if (p?.nucleoIds && Array.isArray(p.nucleoIds) && p.nucleoIds.length > 0) q = q.in('nucleo_id', p.nucleoIds);
-    if (p?.coordenadorId) q = q.eq('coordenador_id', p.coordenadorId as string);
-    if (p?.status) q = q.eq('status', p.status as string);
-    if (p?.dataInicio) q = q.gte('data_supervisao', p.dataInicio as string);
-    if (p?.dataFim) q = q.lte('data_supervisao', p.dataFim as string);
+    const nucleosFiltro = resolverNucleoIdsSupervisao(p);
+    if (nucleosFiltro.vazio) {
+      return { data: [], total: 0, page, limit };
+    }
+    const buscaInfo = await resolverBuscaSupervisoes(sb, p?.busca);
+    const q = aplicarFiltrosSupervisoes(
+      (sb as any).from('supervisoes').select(SUPERVISAO_SELECT, { count: 'exact' }),
+      p,
+      nucleosFiltro.ids,
+      buscaInfo,
+      true,
+    );
     const { data, count, error } = await q.order('data_supervisao', { ascending: false }).range(from, to);
     if (error) throw error;
     return { data: (data ?? []).map(mapSupervisao), total: count ?? 0, page, limit };
   },
+  async resumo(p?: QP): Promise<{ total: number; finalizadas: number; rascunhos: number }> {
+    const nucleosFiltro = resolverNucleoIdsSupervisao(p);
+    if (nucleosFiltro.vazio) {
+      return { total: 0, finalizadas: 0, rascunhos: 0 };
+    }
+    const sb = await getSupabase();
+    const buscaInfo = await resolverBuscaSupervisoes(sb, p?.busca);
+    const base = (extra?: (q: any) => any) => {
+      const q = aplicarFiltrosSupervisoes(
+        (sb as any).from('supervisoes').select('id', { count: 'exact', head: true }),
+        p,
+        nucleosFiltro.ids,
+        buscaInfo,
+        false,
+      );
+      return extra ? extra(q) : q;
+    };
+    const [resTotal, resFinalizadas, resRascunhos] = await Promise.all([
+      base(),
+      base((q) => q.eq('status', 'finalizada')),
+      base((q) => q.eq('status', 'rascunho')),
+    ]);
+    if (resTotal.error) throw resTotal.error;
+    if (resFinalizadas.error) throw resFinalizadas.error;
+    if (resRascunhos.error) throw resRascunhos.error;
+    return {
+      total: resTotal.count ?? 0,
+      finalizadas: resFinalizadas.count ?? 0,
+      rascunhos: resRascunhos.count ?? 0,
+    };
+  },
   async get(id: string): Promise<SupervisaoApi> {
     const sb = await getSupabase();
-    const { data, error } = await (sb as any).from('supervisoes')
-      .select('*, nucleos(identificacao, regiao), funcionarios(nome_completo), supervisoes_fotos(*)')
-      .eq('id', id).single();
+    const { data, error } = await (sb as any)
+      .from('supervisoes')
+      .select(SUPERVISAO_SELECT)
+      .eq('id', id)
+      .is('deleted_at', null)
+      .single();
     if (error) throw error;
     return mapSupervisao(data);
   },
