@@ -216,26 +216,23 @@ export const materiaisApi = {
   },
 };
 
+function mapEstoqueNucleo(r: any): EstoqueNucleoApi {
+  return {
+    materialId: r.material_id,
+    nucleoId: r.nucleo_id,
+    quantidadeAtual: r.quantidade_atual,
+    localizacao: r.localizacao ?? null,
+    material: r.materiais ? mapMaterial(r.materiais) : undefined,
+    nucleo: r.nucleos ? { identificacao: r.nucleos.identificacao } : undefined,
+  };
+}
+
 export const estoqueNucleosApi = {
-  async listByNucleo(nucleoId: string): Promise<EstoqueNucleoApi[]> {
-    const sb = await getSupabase();
-    const { data, error } = await (sb as any)
-      .from('estoque_nucleos')
-      .select(ESTOQUE_NUCLEO_SELECT)
-      .eq('nucleo_id', nucleoId)
-      .is('materiais.deleted_at', null)
-      .order('updated_at', { ascending: false });
-    if (error) throw error;
-    return (data ?? []).map((r: any) => ({
-      materialId: r.material_id,
-      nucleoId: r.nucleo_id,
-      quantidadeAtual: r.quantidade_atual,
-      localizacao: r.localizacao ?? null,
-      material: r.materiais ? mapMaterial(r.materiais) : undefined,
-      nucleo: r.nucleos ? { identificacao: r.nucleos.identificacao } : undefined,
-    }));
-  },
-  async listAlertas(p?: { nucleoId?: string; nucleoIds?: string[] }): Promise<EstoqueNucleoApi[]> {
+  async list(p?: {
+    nucleoId?: string;
+    nucleoIds?: string[];
+    ativo?: boolean;
+  }): Promise<EstoqueNucleoApi[]> {
     const nucleosFiltro = resolverNucleoIdsEstoque(p);
     if (nucleosFiltro.vazio) return [];
 
@@ -243,22 +240,22 @@ export const estoqueNucleosApi = {
     let q = (sb as any)
       .from('estoque_nucleos')
       .select(ESTOQUE_NUCLEO_SELECT)
-      .is('materiais.deleted_at', null)
-      .eq('materiais.ativo', true);
+      .is('materiais.deleted_at', null);
+    if (p?.ativo !== undefined) {
+      q = q.eq('materiais.ativo', p.ativo);
+    }
     if (nucleosFiltro.ids && nucleosFiltro.ids.length > 0) {
       q = q.in('nucleo_id', nucleosFiltro.ids);
     }
     const { data, error } = await q.order('updated_at', { ascending: false });
     if (error) throw error;
-
-    const todos = (data ?? []).map((r: any) => ({
-      materialId: r.material_id,
-      nucleoId: r.nucleo_id,
-      quantidadeAtual: r.quantidade_atual,
-      localizacao: r.localizacao ?? null,
-      material: r.materiais ? mapMaterial(r.materiais) : undefined,
-      nucleo: r.nucleos ? { identificacao: r.nucleos.identificacao } : undefined,
-    })) as EstoqueNucleoApi[];
+    return (data ?? []).map(mapEstoqueNucleo);
+  },
+  async listByNucleo(nucleoId: string): Promise<EstoqueNucleoApi[]> {
+    return estoqueNucleosApi.list({ nucleoId });
+  },
+  async listAlertas(p?: { nucleoId?: string; nucleoIds?: string[] }): Promise<EstoqueNucleoApi[]> {
+    const todos = await estoqueNucleosApi.list({ ...p, ativo: true });
     return todos.filter((e) => e.material && e.quantidadeAtual < e.material.estoqueMinimo);
   },
 };
