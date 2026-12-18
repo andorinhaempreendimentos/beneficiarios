@@ -171,17 +171,63 @@ const ESTOQUE_NUCLEO_SELECT =
 const MOVIMENTACAO_SELECT =
   '*, materiais!movimentacoes_estoque_material_id_fkey(nome, unidade_medida), nucleo_origem:nucleos!movimentacoes_estoque_nucleo_id_fkey(identificacao), nucleo_destino:nucleos!movimentacoes_estoque_destino_nucleo_id_fkey(identificacao), funcionarios!movimentacoes_estoque_responsavel_id_fkey(nome_completo)';
 
+function aplicarFiltrosMateriais(q: any, p?: QP, incluirAtivo = true) {
+  let query = q.is('deleted_at', null);
+  if (p?.busca) {
+    const term = String(p.busca).trim().replace(/[(),%]/g, '');
+    if (term) query = query.or(`nome.ilike.%${term}%,descricao.ilike.%${term}%`);
+  }
+  if (p?.categoria) query = query.eq('categoria', p.categoria as string);
+  if (incluirAtivo && bool(p?.ativo) !== undefined) {
+    query = query.eq('ativo', bool(p?.ativo)!);
+  }
+  return query;
+}
+
 export const materiaisApi = {
   async list(p?: QP): Promise<Paginated<MaterialApi>> {
     const sb = await getSupabase();
     const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
-    let q = (sb as any).from('materiais').select('*', { count: 'exact' }).is('deleted_at', null);
-    if (p?.busca) q = q.ilike('nome', `%${p.busca}%`);
-    if (p?.categoria) q = q.eq('categoria', p.categoria as string);
-    if (bool(p?.ativo) !== undefined) q = q.eq('ativo', bool(p?.ativo)!);
+    const q = aplicarFiltrosMateriais(
+      (sb as any).from('materiais').select('*', { count: 'exact' }),
+      p,
+      true,
+    );
     const { data, count, error } = await q.order('nome', { ascending: true }).range(from, to);
     if (error) throw error;
     return { data: (data ?? []).map(mapMaterial), total: count ?? 0, page, limit };
+  },
+  async resumo(p?: QP): Promise<{ total: number; ativos: number; inativos: number }> {
+    const sb = await getSupabase();
+    const baseTotal = aplicarFiltrosMateriais(
+      (sb as any).from('materiais').select('id', { count: 'exact', head: true }),
+      p,
+      false,
+    );
+    const baseAtivos = aplicarFiltrosMateriais(
+      (sb as any).from('materiais').select('id', { count: 'exact', head: true }),
+      p,
+      false,
+    ).eq('ativo', true);
+    const baseInativos = aplicarFiltrosMateriais(
+      (sb as any).from('materiais').select('id', { count: 'exact', head: true }),
+      p,
+      false,
+    ).eq('ativo', false);
+
+    const [resTotal, resAtivos, resInativos] = await Promise.all([
+      baseTotal,
+      baseAtivos,
+      baseInativos,
+    ]);
+    if (resTotal.error) throw resTotal.error;
+    if (resAtivos.error) throw resAtivos.error;
+    if (resInativos.error) throw resInativos.error;
+    return {
+      total: resTotal.count ?? 0,
+      ativos: resAtivos.count ?? 0,
+      inativos: resInativos.count ?? 0,
+    };
   },
   async get(id: string): Promise<MaterialApi> {
     const sb = await getSupabase();
@@ -203,6 +249,25 @@ export const materiaisApi = {
   },
   async remove(id: string): Promise<void> {
     const sb = createClient();
+    const [movRes, estoqueRes] = await Promise.all([
+      (sb as any)
+        .from('movimentacoes_estoque')
+        .select('id', { count: 'exact', head: true })
+        .eq('material_id', id),
+      (sb as any)
+        .from('estoque_nucleos')
+        .select('nucleo_id', { count: 'exact', head: true })
+        .eq('material_id', id)
+        .gt('quantidade_atual', 0),
+    ]);
+    if (movRes.error) throw movRes.error;
+    if (estoqueRes.error) throw estoqueRes.error;
+    if ((movRes.count ?? 0) > 0 || (estoqueRes.count ?? 0) > 0) {
+      throw new Error(
+        'Não é possível excluir material com saldo em núcleo ou movimentações registradas. Marque-o como inativo em Editar.',
+      );
+    }
+
     const { error } = await (sb as any).from('materiais').update({ deleted_at: new Date().toISOString() }).eq('id', id);
     if (error) throw error;
   },
