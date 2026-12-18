@@ -7,8 +7,9 @@ async function getSupabase() {
   if (typeof window === 'undefined') {
     try {
       const cookieStore = await require('next/headers').cookies();
-      const url = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://qrzszjogxrrjqjkoowoi.supabase.co';
-      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_AoXvaZk10chLPIIwIWIskA_s4z1xCUY';
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      if (!url || !key) throw new Error('Variáveis NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY ausentes.');
       return createServerClient(url, key, {
         cookies: { getAll() { return cookieStore.getAll(); }, setAll() {} },
       });
@@ -76,6 +77,7 @@ export type MovimentacaoEstoqueApi = {
   criadoEm: string;
   material?: { nome: string; unidadeMedida: string };
   nucleo?: { identificacao: string };
+  destinoNucleo?: { identificacao: string };
   responsavel?: { nome: string };
 };
 
@@ -113,16 +115,31 @@ function toMaterialRow(b: Record<string, unknown>) {
   };
 }
 function mapMovimentacao(r: any): MovimentacaoEstoqueApi {
+  const matRaw = r.material || r.materiais;
+  const origRaw = r.nucleo_origem || r.nucleos;
+  const destRaw = r.nucleo_destino;
+  const respRaw = r.responsavel || r.funcionarios;
   return {
-    id: r.id, materialId: r.material_id, nucleoId: r.nucleo_id, tipo: r.tipo,
-    quantidade: r.quantidade, quantidadeAnterior: r.quantidade_anterior, quantidadePosterior: r.quantidade_posterior,
-    responsavelId: r.responsavel_id, beneficiarioId: r.beneficiario_id ?? null,
-    destinoNucleoId: r.destino_nucleo_id ?? null, motivo: r.motivo ?? null,
-    observacoes: r.observacoes ?? null, termoAssinado: r.termo_assinado,
-    fotoComprovanteUrl: r.foto_comprovante_url ?? null, dataMovimentacao: r.data_movimentacao, criadoEm: r.created_at,
-    material: r.materiais ? { nome: r.materiais.nome, unidadeMedida: r.materiais.unidade_medida } : undefined,
-    nucleo: r.nucleos ? { identificacao: r.nucleos.identificacao } : undefined,
-    responsavel: r.funcionarios ? { nome: r.funcionarios.nome_completo ?? r.funcionarios.nome } : undefined,
+    id: r.id,
+    materialId: r.material_id,
+    nucleoId: r.nucleo_id,
+    tipo: r.tipo,
+    quantidade: r.quantidade,
+    quantidadeAnterior: r.quantidade_anterior,
+    quantidadePosterior: r.quantidade_posterior,
+    responsavelId: r.responsavel_id,
+    beneficiarioId: r.beneficiario_id ?? null,
+    destinoNucleoId: r.destino_nucleo_id ?? null,
+    motivo: r.motivo ?? null,
+    observacoes: r.observacoes ?? null,
+    termoAssinado: r.termo_assinado,
+    fotoComprovanteUrl: r.foto_comprovante_url ?? null,
+    dataMovimentacao: r.data_movimentacao,
+    criadoEm: r.created_at,
+    material: matRaw ? { nome: matRaw.nome, unidadeMedida: matRaw.unidade_medida } : undefined,
+    nucleo: origRaw ? { identificacao: origRaw.identificacao } : undefined,
+    destinoNucleo: destRaw ? { identificacao: destRaw.identificacao } : undefined,
+    responsavel: respRaw ? { nome: respRaw.nome_completo ?? respRaw.nome } : undefined,
   };
 }
 function mapTermoEntrega(r: any): TermoEntregaApi {
@@ -133,6 +150,26 @@ function mapTermoEntrega(r: any): TermoEntregaApi {
     status: r.status, assinaturaUrl: r.assinatura_url ?? null, observacoes: r.observacoes ?? null, criadoEm: r.created_at,
   };
 }
+
+function resolverNucleoIdsEstoque(p?: QP): { ids: string[] | null; vazio: boolean } {
+  const nucleoId = typeof p?.nucleoId === 'string' && p.nucleoId ? p.nucleoId : undefined;
+  if (Array.isArray(p?.nucleoIds)) {
+    const lista = p.nucleoIds.filter(Boolean);
+    if (lista.length === 0) return { ids: [], vazio: true };
+    if (nucleoId) {
+      return lista.includes(nucleoId) ? { ids: [nucleoId], vazio: false } : { ids: [], vazio: true };
+    }
+    return { ids: lista, vazio: false };
+  }
+  if (nucleoId) return { ids: [nucleoId], vazio: false };
+  return { ids: null, vazio: false };
+}
+
+const ESTOQUE_NUCLEO_SELECT =
+  '*, materiais!estoque_nucleos_material_id_fkey!inner(*), nucleos!estoque_nucleos_nucleo_id_fkey(identificacao)';
+
+const MOVIMENTACAO_SELECT =
+  '*, materiais!movimentacoes_estoque_material_id_fkey(nome, unidade_medida), nucleo_origem:nucleos!movimentacoes_estoque_nucleo_id_fkey(identificacao), nucleo_destino:nucleos!movimentacoes_estoque_destino_nucleo_id_fkey(identificacao), funcionarios!movimentacoes_estoque_responsavel_id_fkey(nome_completo)';
 
 export const materiaisApi = {
   async list(p?: QP): Promise<Paginated<MaterialApi>> {
@@ -148,7 +185,7 @@ export const materiaisApi = {
   },
   async get(id: string): Promise<MaterialApi> {
     const sb = await getSupabase();
-    const { data, error } = await (sb as any).from('materiais').select('*').eq('id', id).single();
+    const { data, error } = await (sb as any).from('materiais').select('*').eq('id', id).is('deleted_at', null).single();
     if (error) throw error;
     return mapMaterial(data);
   },
@@ -160,7 +197,7 @@ export const materiaisApi = {
   },
   async update(id: string, body: Record<string, unknown>): Promise<MaterialApi> {
     const sb = createClient();
-    const { data, error } = await (sb as any).from('materiais').update(toMaterialRow(body)).eq('id', id).select('*').single();
+    const { data, error } = await (sb as any).from('materiais').update(toMaterialRow(body)).eq('id', id).is('deleted_at', null).select('*').single();
     if (error) throw error;
     return mapMaterial(data);
   },
@@ -182,24 +219,42 @@ export const materiaisApi = {
 export const estoqueNucleosApi = {
   async listByNucleo(nucleoId: string): Promise<EstoqueNucleoApi[]> {
     const sb = await getSupabase();
-    const { data, error } = await (sb as any).from('estoque_nucleos')
-      .select('*, materiais(*), nucleos(identificacao)').eq('nucleo_id', nucleoId)
+    const { data, error } = await (sb as any)
+      .from('estoque_nucleos')
+      .select(ESTOQUE_NUCLEO_SELECT)
+      .eq('nucleo_id', nucleoId)
+      .is('materiais.deleted_at', null)
       .order('updated_at', { ascending: false });
     if (error) throw error;
     return (data ?? []).map((r: any) => ({
-      materialId: r.material_id, nucleoId: r.nucleo_id, quantidadeAtual: r.quantidade_atual,
+      materialId: r.material_id,
+      nucleoId: r.nucleo_id,
+      quantidadeAtual: r.quantidade_atual,
       localizacao: r.localizacao ?? null,
       material: r.materiais ? mapMaterial(r.materiais) : undefined,
       nucleo: r.nucleos ? { identificacao: r.nucleos.identificacao } : undefined,
     }));
   },
-  async listAlertas(): Promise<EstoqueNucleoApi[]> {
+  async listAlertas(p?: { nucleoId?: string; nucleoIds?: string[] }): Promise<EstoqueNucleoApi[]> {
+    const nucleosFiltro = resolverNucleoIdsEstoque(p);
+    if (nucleosFiltro.vazio) return [];
+
     const sb = await getSupabase();
-    const { data, error } = await (sb as any).from('estoque_nucleos')
-      .select('*, materiais(*), nucleos(identificacao)');
+    let q = (sb as any)
+      .from('estoque_nucleos')
+      .select(ESTOQUE_NUCLEO_SELECT)
+      .is('materiais.deleted_at', null)
+      .eq('materiais.ativo', true);
+    if (nucleosFiltro.ids && nucleosFiltro.ids.length > 0) {
+      q = q.in('nucleo_id', nucleosFiltro.ids);
+    }
+    const { data, error } = await q.order('updated_at', { ascending: false });
     if (error) throw error;
+
     const todos = (data ?? []).map((r: any) => ({
-      materialId: r.material_id, nucleoId: r.nucleo_id, quantidadeAtual: r.quantidade_atual,
+      materialId: r.material_id,
+      nucleoId: r.nucleo_id,
+      quantidadeAtual: r.quantidade_atual,
       localizacao: r.localizacao ?? null,
       material: r.materiais ? mapMaterial(r.materiais) : undefined,
       nucleo: r.nucleos ? { identificacao: r.nucleos.identificacao } : undefined,
@@ -212,9 +267,16 @@ export const movimentacoesEstoqueApi = {
   async list(p?: QP): Promise<Paginated<MovimentacaoEstoqueApi>> {
     const sb = await getSupabase();
     const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
-    let q = (sb as any).from('movimentacoes_estoque')
-      .select('*, materiais(nome, unidade_medida), nucleos(identificacao), funcionarios(nome_completo)', { count: 'exact' });
-    if (p?.nucleoId) q = q.eq('nucleo_id', p.nucleoId as string);
+    const nucleosFiltro = resolverNucleoIdsEstoque(p);
+    if (nucleosFiltro.vazio) {
+      return { data: [], total: 0, page, limit };
+    }
+
+    let q = (sb as any).from('movimentacoes_estoque').select(MOVIMENTACAO_SELECT, { count: 'exact' });
+    if (nucleosFiltro.ids && nucleosFiltro.ids.length > 0) {
+      const lista = nucleosFiltro.ids.join(',');
+      q = q.or(`nucleo_id.in.(${lista}),destino_nucleo_id.in.(${lista})`);
+    }
     if (p?.materialId) q = q.eq('material_id', p.materialId as string);
     if (p?.tipo) q = q.eq('tipo', p.tipo as string);
     const { data, count, error } = await q.order('data_movimentacao', { ascending: false }).range(from, to);
@@ -233,7 +295,7 @@ export const movimentacoesEstoqueApi = {
       observacoes: (body.observacoes as string | null) ?? null,
       foto_comprovante_url: (body.fotoComprovanteUrl as string | null) ?? null,
       data_movimentacao: (body.dataMovimentacao as string) ?? new Date().toISOString(),
-    }).select('*, materiais(nome, unidade_medida), nucleos(identificacao), funcionarios(nome_completo)').single();
+    }).select(MOVIMENTACAO_SELECT).single();
     if (error) throw error;
     return mapMovimentacao(data);
   },
@@ -243,7 +305,20 @@ export const termosEntregaApi = {
   async list(p?: QP): Promise<Paginated<TermoEntregaApi>> {
     const sb = await getSupabase();
     const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
-    let q = (sb as any).from('termos_entrega').select('*', { count: 'exact' });
+    const nucleosFiltro = resolverNucleoIdsEstoque(p);
+    if (nucleosFiltro.vazio) {
+      return { data: [], total: 0, page, limit };
+    }
+
+    const selectStr =
+      nucleosFiltro.ids && nucleosFiltro.ids.length > 0
+        ? '*, movimentacao:movimentacoes_estoque!termos_entrega_movimentacao_id_fkey!inner(nucleo_id)'
+        : '*';
+
+    let q = (sb as any).from('termos_entrega').select(selectStr, { count: 'exact' });
+    if (nucleosFiltro.ids && nucleosFiltro.ids.length > 0) {
+      q = q.in('movimentacao.nucleo_id', nucleosFiltro.ids);
+    }
     if (p?.status) q = q.eq('status', p.status as string);
     if (p?.recebedorId) q = q.eq('recebedor_id', p.recebedorId as string);
     const { data, count, error } = await q.order('data_entrega', { ascending: false }).range(from, to);
