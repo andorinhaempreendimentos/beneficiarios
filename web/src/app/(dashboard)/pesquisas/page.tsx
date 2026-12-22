@@ -5,6 +5,8 @@ import { createPortal } from 'react-dom'
 import Link from 'next/link'
 import { dbService, type Pesquisa, type Objeto, type Fluxo } from '@/services/pesquisasDb'
 import { useAuth } from '@/components/providers/AuthProvider'
+import { useDicionario } from '@/components/providers/DictionaryProvider'
+import { FORMULARIOS_PUBLICOS } from '@/lib/config/formularios'
 import { 
   Plus, 
   Edit2, 
@@ -19,10 +21,14 @@ import {
   Check,
   FolderGit2,
   Users,
-  Map
+  Map,
+  Megaphone,
+  LayoutDashboard,
+  AlertTriangle
 } from 'lucide-react'
 
 export default function PesquisasPage() {
+  const { t } = useDicionario()
   const { user } = useAuth()
   const isCoordenador = Boolean((user as any)?.isCoordenador)
   const coordId = user?.entidadeId || user?.refId || ''
@@ -53,6 +59,11 @@ export default function PesquisasPage() {
   const [turmaId, setTurmaId] = useState<string>('')
   const [publicada, setPublicada] = useState(false)
   const [exigirCpf, setExigirCpf] = useState(false)
+  const [tipoIdentificacao, setTipoIdentificacao] = useState<'cpf' | 'celular' | 'matricula'>('cpf')
+  const [regiaoId, setRegiaoId] = useState<string>('')
+  const [atividadeId, setAtividadeId] = useState<string>('')
+  const [regioes, setRegioes] = useState<{ id: string; nome: string; objeto_id?: string | null }[]>([])
+  const [atividades, setAtividades] = useState<{ id: string; nome: string }[]>([])
   const [fluxoId, setFluxoId] = useState<string>('')
   const [fluxos, setFluxos] = useState<Fluxo[]>([])
   const [nucleos, setNucleos] = useState<{ id: string; identificacao: string }[]>([])
@@ -73,7 +84,8 @@ export default function PesquisasPage() {
         dbService.getFluxos(),
         dbService.getRespostasCounts(),
         dbService.getNucleos(),
-        dbService.getTurmas()
+        dbService.getTurmas(),
+        dbService.getCatalogosFiltros()
       ]
 
       if (isCoordenador && coordId) {
@@ -88,7 +100,11 @@ export default function PesquisasPage() {
       const countsData = results[4]
       const nucleosData = results[5]
       const turmasData = results[6]
-      const autorizadosIds: string[] = results[7] || []
+      const catsFiltros = results[7]
+      const autorizadosIds: string[] = results[8] || []
+
+      setRegioes(catsFiltros?.regioes || [])
+      setAtividades(catsFiltros?.atividades || [])
 
       setMeusNucleosIds(autorizadosIds)
       setPesquisas(pesqData)
@@ -129,8 +145,11 @@ export default function PesquisasPage() {
     setCoordenadorId(isCoordenador && coordId ? coordId : '')
     setNucleoId('')
     setTurmaId('')
+    setRegiaoId('')
+    setAtividadeId('')
     setPublicada(false)
     setExigirCpf(false)
+    setTipoIdentificacao('cpf')
     setFluxoId(fluxos[0]?.id || '')
     setIsModalOpen(true)
   }
@@ -143,9 +162,12 @@ export default function PesquisasPage() {
     setObjetoId(p.objeto_id || '')
     setCoordenadorId(p.coordenador_id || p.lider_id || '')
     setNucleoId(p.nucleo_id || '')
-    setTurmaId(p.turma_id || '')
+    setTurmaId(p.grupo_id || p.turma_id || '')
+    setRegiaoId(p.regiao_id || '')
+    setAtividadeId(p.atividade_id || '')
     setPublicada(p.publicada)
     setExigirCpf(p.exigir_cpf || false)
+    setTipoIdentificacao(p.tipo_identificacao || 'cpf')
     setFluxoId(p.fluxo_id || '')
     setIsModalOpen(true)
   }
@@ -164,9 +186,12 @@ export default function PesquisasPage() {
         token,
         publicada,
         exigir_cpf: exigirCpf,
+        tipo_identificacao: exigirCpf ? tipoIdentificacao : 'cpf',
         objeto_id: objetoId || null,
         coordenador_id: coordenadorId || null,
         lider_id: coordenadorId || null,
+        regiao_id: regiaoId || null,
+        atividade_id: atividadeId || null,
         nucleo_id: nucleoId || null,
         turma_id: turmaId || null,
         fluxo_id: fluxoId || null
@@ -236,6 +261,27 @@ export default function PesquisasPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/pesquisas/painel"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all shadow-xs"
+          >
+            <LayoutDashboard className="h-3.5 w-3.5 text-sky-500" />
+            <span>Painel</span>
+          </Link>
+          <Link
+            href="/pesquisas/participantes"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all shadow-xs"
+          >
+            <Users className="h-3.5 w-3.5 text-indigo-500" />
+            <span>Público</span>
+          </Link>
+          <Link
+            href="/pesquisas/campanhas"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all shadow-xs"
+          >
+            <Megaphone className="h-3.5 w-3.5 text-emerald-500" />
+            <span>Campanhas</span>
+          </Link>
           {!isCoordenador && (
             <Link
               href="/pesquisas/fluxos"
@@ -259,22 +305,6 @@ export default function PesquisasPage() {
             <Map className="h-3.5 w-3.5 text-purple-500" />
             <span>Mapa</span>
           </Link>
-          <Link
-            href="/pesquisas/objetos"
-            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all shadow-xs"
-          >
-            <FolderGit2 className="h-3.5 w-3.5 text-amber-500" />
-            <span>Objetos</span>
-          </Link>
-          {!isCoordenador && (
-            <Link
-              href="/coordenadores"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all shadow-xs"
-            >
-              <Users className="h-3.5 w-3.5 text-indigo-500" />
-              <span>Coordenadores</span>
-            </Link>
-          )}
           {!isCoordenador && (
             <button
               onClick={handleOpenAdd}
@@ -286,6 +316,15 @@ export default function PesquisasPage() {
           )}
         </div>
       </div>
+
+      {!FORMULARIOS_PUBLICOS.pesquisaCampo && (
+        <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span>
+            O envio público de respostas (<span className="font-mono">/r/[token]</span>) está desativado nas configurações de formulários públicos. Reative antes de iniciar campanhas.
+          </span>
+        </div>
+      )}
 
       {!loading && pesquisas.length > 0 && (
         <div className="flex max-w-md">
@@ -544,20 +583,79 @@ export default function PesquisasPage() {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-2">
-                  Núcleo
-                </label>
-                <select
-                  value={nucleoId}
-                  onChange={(e) => setNucleoId(e.target.value)}
-                  className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 px-3 py-2.5 text-sm focus:border-sky-500 focus:outline-hidden focus:ring-2 focus:ring-sky-500/20 transition-all cursor-pointer"
-                >
-                  <option value="">Geral / Sem Núcleo</option>
-                  {nucleos.map(n => (
-                    <option key={n.id} value={n.id}>{n.identificacao}</option>
-                  ))}
-                </select>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-1.5">
+                    Região
+                  </label>
+                  <select
+                    value={regiaoId}
+                    onChange={(e) => setRegiaoId(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 px-3 py-2.5 text-sm focus:border-sky-500 focus:outline-hidden cursor-pointer"
+                  >
+                    <option value="">Todas</option>
+                    {regioes
+                      .filter((r) => !objetoId || r.objeto_id === objetoId)
+                      .map((r) => (
+                        <option key={r.id} value={r.id}>{r.nome}</option>
+                      ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-1.5">
+                    {t("atividade", "Atividade")}
+                  </label>
+                  <select
+                    value={atividadeId}
+                    onChange={(e) => setAtividadeId(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 px-3 py-2.5 text-sm focus:border-sky-500 focus:outline-hidden cursor-pointer"
+                  >
+                    <option value="">Todas</option>
+                    {atividades.map((a) => (
+                      <option key={a.id} value={a.id}>{a.nome}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-1.5">
+                    {t("local", "Núcleo")}
+                  </label>
+                  <select
+                    value={nucleoId}
+                    onChange={(e) => {
+                      setNucleoId(e.target.value)
+                      setTurmaId('')
+                    }}
+                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 px-3 py-2.5 text-sm focus:border-sky-500 focus:outline-hidden cursor-pointer"
+                  >
+                    <option value="">Geral</option>
+                    {nucleos.map(n => (
+                      <option key={n.id} value={n.id}>{n.identificacao}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-1.5">
+                    {t("turma", "Turma")}
+                  </label>
+                  <select
+                    value={turmaId}
+                    onChange={(e) => setTurmaId(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 px-3 py-2.5 text-sm focus:border-sky-500 focus:outline-hidden cursor-pointer"
+                  >
+                    <option value="">Todas</option>
+                    {turmas
+                      .filter((tr) => !nucleoId || tr.nucleo_id === nucleoId)
+                      .map((tr) => (
+                        <option key={tr.id} value={tr.id}>{tr.nome}</option>
+                      ))}
+                  </select>
+                </div>
               </div>
 
               <div className="flex items-center gap-3 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 p-3 rounded-xl">
@@ -573,17 +671,30 @@ export default function PesquisasPage() {
                 </label>
               </div>
 
-              <div className="flex items-center gap-3 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 p-3 rounded-xl">
-                <input
-                  type="checkbox"
-                  id="exigir_cpf"
-                  checked={exigirCpf}
-                  onChange={(e) => setExigirCpf(e.target.checked)}
-                  className="h-4 w-4 rounded border-zinc-300 text-sky-600 focus:ring-sky-500"
-                />
-                <label htmlFor="exigir_cpf" className="text-xs font-semibold select-none cursor-pointer">
-                  Exigir CPF antes de responder
-                </label>
+              <div className="space-y-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 p-3 rounded-xl">
+                <div className="flex items-center gap-3">
+                  <input
+                    type="checkbox"
+                    id="exigir_cpf"
+                    checked={exigirCpf}
+                    onChange={(e) => setExigirCpf(e.target.checked)}
+                    className="h-4 w-4 rounded border-zinc-300 text-sky-600 focus:ring-sky-500"
+                  />
+                  <label htmlFor="exigir_cpf" className="text-xs font-semibold select-none cursor-pointer">
+                    Exigir identificação antes de responder
+                  </label>
+                </div>
+                {exigirCpf && (
+                  <select
+                    value={tipoIdentificacao}
+                    onChange={(e) => setTipoIdentificacao(e.target.value as any)}
+                    className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-xs font-medium"
+                  >
+                    <option value="cpf">CPF</option>
+                    <option value="celular">Celular</option>
+                    <option value="matricula">Matrícula</option>
+                  </select>
+                )}
               </div>
 
               <div className="flex justify-end gap-3 border-t border-zinc-200 dark:border-zinc-800 pt-4 mt-6">

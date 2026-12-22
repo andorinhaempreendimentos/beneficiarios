@@ -130,11 +130,13 @@ export function Sidebar() {
       { href: "/relatorios", label: "Relatórios", group: "Gestão", icon: FileBarChart, keywords: ["prestacao", "contas", "dados", "estatisticas", "exportar", "frequencia"] },
 
       // Pesquisas
+      { href: "/pesquisas/painel", label: "Painel Geral", group: "Pesquisas", icon: LayoutDashboard, keywords: ["dashboard", "resumo", "pesquisas"] },
+      { href: "/pesquisas/participantes", label: "Público", group: "Pesquisas", icon: Users, keywords: ["contatos", "beneficiarios", "funcionarios", "filtros"] },
+      { href: "/pesquisas/campanhas", label: "Campanhas", group: "Pesquisas", icon: MessageSquare, keywords: ["disparo", "coexy", "whatsapp", "lote", "mensagens"] },
+      { href: "/pesquisas/fluxos", label: "Fluxos", group: "Pesquisas", icon: GitFork, keywords: ["etapas", "processos", "blocos"] },
       { href: "/pesquisas", label: "Pesquisas", group: "Pesquisas", icon: ClipboardList, keywords: ["formularios", "questionarios", "surveys"] },
-      { href: "/pesquisas/fluxos", label: "Fluxos", group: "Pesquisas", icon: GitFork, keywords: ["etapas", "processos"] },
       { href: "/pesquisas/relatorios", label: "Relatórios", group: "Pesquisas", icon: FileBarChart, keywords: ["resultados", "graficos", "respostas"] },
       { href: "/pesquisas/territorial", label: "Territorial", group: "Pesquisas", icon: MapPin, keywords: ["mapa", "geografia", "regiao"] },
-      { href: "/pesquisas/objetos", label: "Objetos", group: "Pesquisas", icon: FolderKanban, keywords: ["projetos", "vinculos"] },
 
       // Sistema
       { href: "/usuarios", label: "Usuários", group: "Sistema", icon: ShieldCheck, keywords: ["acessos", "contas", "logins", "senhas"] },
@@ -525,11 +527,14 @@ export function Sidebar() {
 
               {/* Pesquisas */}
               <SectionGroup label="Pesquisas" aberto={activeGroup === "pesquisas"} setAberto={() => toggleGroup("pesquisas")} ativo={pesquisasAtivo} Icon={ClipboardList}>
-                {navLink("/pesquisas", "Pesquisas", ClipboardList)}
+                {navLink("/pesquisas/painel", "Painel Geral", LayoutDashboard)}
+                {navLink("/pesquisas/participantes", "Público", Users)}
+                {navLink("/pesquisas/campanhas", "Campanhas", MessageSquare)}
+                {navLink("/configuracoes/whatsapp", "WhatsApp (Coexy)", MessageSquare)}
                 {navLink("/pesquisas/fluxos", "Fluxos", GitFork)}
+                {navLink("/pesquisas", "Pesquisas", ClipboardList)}
                 {navLink("/pesquisas/relatorios", "Relatórios", FileBarChart)}
                 {navLink("/pesquisas/territorial", "Territorial", MapPin)}
-                {navLink("/pesquisas/objetos", "Objetos", FolderKanban)}
               </SectionGroup>
 
               {/* Sistema */}

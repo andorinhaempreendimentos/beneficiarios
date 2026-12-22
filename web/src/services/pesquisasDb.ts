@@ -1,5 +1,10 @@
 import { createClient } from "@/lib/supabase/client";
 import { FORMULARIOS_PUBLICOS } from "@/lib/config/formularios";
+import type {
+  CampanhaDisparo,
+  DisparoLog,
+  MensagemTemplatePesquisa,
+} from "@/lib/coexy/types";
 
 const supabase: any = createClient();
 
@@ -114,10 +119,13 @@ export interface Pesquisa {
   token: string;
   publicada: boolean;
   exigir_cpf: boolean;
+  tipo_identificacao?: "cpf" | "celular" | "matricula";
   objeto_id: string | null;
   coordenador_id?: string | null;
   lider_id?: string | null;
   fluxo_id: string | null;
+  regiao_id?: string | null;
+  atividade_id?: string | null;
   nucleo_id?: string | null;
   grupo_id?: string | null;
   turma_id?: string | null;
@@ -474,45 +482,34 @@ export const dbService = {
     if (!FORMULARIOS_PUBLICOS.pesquisaCampo) {
       throw new Error("Formulário encerrado. Novos envios estão desabilitados.");
     }
-    const payload: any = {
-      pesquisa_id: pesquisaId,
-      fingerprint,
-    };
-    if (cpf) payload.cpf = cpf.replace(/\D/g, "");
-    if (meta?.beneficiarioId) payload.beneficiario_id = meta.beneficiarioId;
-    if (meta?.matricula) payload.matricula = meta.matricula;
-    if (meta?.nucleoId) payload.nucleo_id = meta.nucleoId;
-    const gId = meta?.grupoId || meta?.turmaId;
-    if (gId) payload.grupo_id = gId;
+    const { data: respId, error: rpcError } = await supabase.rpc("submeter_resposta_publica", {
+      p_pesquisa_id: pesquisaId,
+      p_fingerprint: fingerprint,
+      p_itens: itens.map((item) => ({
+        pergunta_id: item.pergunta_id,
+        valor: item.valor,
+      })),
+      p_cpf: cpf ? cpf.replace(/\D/g, "") : null,
+      p_telefone: null,
+      p_beneficiario_id: meta?.beneficiarioId || null,
+      p_funcionario_id: null,
+      p_tipo_respondente: "beneficiario",
+      p_matricula: meta?.matricula || null,
+      p_nucleo_id: meta?.nucleoId || null,
+      p_grupo_id: meta?.grupoId || meta?.turmaId || null,
+    });
 
-    const { data: respData, error: respError } = await supabase
-      .from("resposta")
-      .insert(payload)
-      .select()
-      .single();
-
-    if (respError) throw respError;
-
-    const itemsToInsert = itens.map((item) => ({
-      resposta_id: respData.id,
-      pergunta_id: item.pergunta_id,
-      valor: item.valor,
-    }));
-
-    const { error: itemsError } = await supabase.from("resposta_item").insert(itemsToInsert);
-    if (itemsError) throw itemsError;
+    if (rpcError || !respId) throw rpcError || new Error("Não foi possível registrar a resposta.");
   },
 
   async hasMatriculaResponded(pesquisaId: string, matricula: string): Promise<boolean> {
     if (!matricula) return false;
-    const { data, error } = await supabase
-      .from("resposta")
-      .select("id")
-      .eq("pesquisa_id", pesquisaId)
-      .eq("matricula", matricula.trim())
-      .maybeSingle();
+    const { data, error } = await supabase.rpc("verificar_resposta_pesquisa", {
+      p_pesquisa_id: pesquisaId,
+      p_matricula: matricula.trim(),
+    });
     if (error) throw error;
-    return !!data;
+    return Boolean(data);
   },
 
   async getNucleos(): Promise<{ id: string; identificacao: string }[]> {
@@ -745,25 +742,21 @@ export const dbService = {
     if (cpfNormalizado === "1111111111x".replace(/\D/g, "").toLowerCase() || cpf.toLowerCase() === "1111111111x") {
       return false;
     }
-    const { data, error } = await supabase
-      .from("resposta")
-      .select("id")
-      .eq("pesquisa_id", pesquisaId)
-      .eq("cpf", cpf.replace(/\D/g, ""))
-      .maybeSingle();
+    const { data, error } = await supabase.rpc("verificar_resposta_pesquisa", {
+      p_pesquisa_id: pesquisaId,
+      p_cpf: cpf.replace(/\D/g, ""),
+    });
     if (error) throw error;
-    return !!data;
+    return Boolean(data);
   },
 
   async hasDeviceResponded(pesquisaId: string, fingerprint: string): Promise<boolean> {
-    const { data, error } = await supabase
-      .from("resposta")
-      .select("id")
-      .eq("pesquisa_id", pesquisaId)
-      .eq("fingerprint", fingerprint)
-      .maybeSingle();
+    const { data, error } = await supabase.rpc("verificar_resposta_pesquisa", {
+      p_pesquisa_id: pesquisaId,
+      p_fingerprint: fingerprint,
+    });
     if (error) throw error;
-    return !!data;
+    return Boolean(data);
   },
 
   async getRespostasCounts(): Promise<Record<string, number>> {
@@ -976,5 +969,189 @@ export const dbService = {
       .eq("ativo", true);
     if (error || !data) return [];
     return data.map((item: any) => item.nucleo_id);
+  },
+
+  // --- CATÁLOGOS NATIVOS PARA FILTROS COMPLETOS ---
+  async getCatalogosFiltros() {
+    const [objetos, regioes, nucleos, atividades, grupos, faixasEtarias, funcoes, pesquisas] =
+      await Promise.all([
+        supabase.from("objetos").select("id, nome").is("deleted_at", null).order("nome"),
+        supabase.from("regioes").select("id, nome, objeto_id").is("deleted_at", null).order("nome"),
+        supabase
+          .from("nucleos")
+          .select("id, identificacao, regiao_id")
+          .is("deleted_at", null)
+          .order("identificacao"),
+        supabase.from("atividades").select("id, nome").is("deleted_at", null).order("nome"),
+        supabase
+          .from("grupos")
+          .select("id, nome, nucleo_id, atividade_id")
+          .is("deleted_at", null)
+          .order("nome"),
+        supabase.from("faixas_etarias").select("id, nome").order("idade_minima"),
+        supabase.from("funcoes").select("id, nome").is("deleted_at", null).order("nome"),
+        supabase.from("pesquisa").select("id, titulo, objeto_id").order("created_at", { ascending: false }),
+      ]);
+
+    return {
+      objetos: objetos.data || [],
+      regioes: regioes.data || [],
+      nucleos: nucleos.data || [],
+      atividades: atividades.data || [],
+      grupos: grupos.data || [],
+      faixasEtarias: faixasEtarias.data || [],
+      funcoes: funcoes.data || [],
+      pesquisas: pesquisas.data || [],
+    };
+  },
+
+  // --- MENSAGENS RÁPIDAS (JANELA 24H) ---
+  async getMensagensTemplates(): Promise<MensagemTemplatePesquisa[]> {
+    const { data, error } = await supabase
+      .from("mensagem_template_pesquisa")
+      .select("*, objeto:objeto_id(nome), pesquisa:pesquisa_id(titulo, token)")
+      .order("created_at", { ascending: false });
+    if (error) throw error;
+    return (data || []).map((row: any) => ({
+      ...row,
+      objeto_nome: row.objeto?.nome || null,
+      pesquisa_titulo: row.pesquisa?.titulo || null,
+      pesquisa_token: row.pesquisa?.token || null,
+    }));
+  },
+
+  async saveMensagemTemplate(
+    tpl: Partial<MensagemTemplatePesquisa>
+  ): Promise<MensagemTemplatePesquisa> {
+    const payload: any = {
+      objeto_id: tpl.objeto_id || null,
+      pesquisa_id: tpl.pesquisa_id || null,
+      titulo: (tpl.titulo || "").trim(),
+      mensagem: (tpl.mensagem || "").trim(),
+      ativo: tpl.ativo ?? true,
+      updated_at: new Date().toISOString(),
+    };
+    if (tpl.id) {
+      const { data, error } = await supabase
+        .from("mensagem_template_pesquisa")
+        .update(payload)
+        .eq("id", tpl.id)
+        .select("*")
+        .single();
+      if (error) throw error;
+      return data;
+    }
+    const { data, error } = await supabase
+      .from("mensagem_template_pesquisa")
+      .insert(payload)
+      .select("*")
+      .single();
+    if (error) throw error;
+    return data;
+  },
+
+  async deleteMensagemTemplate(id: string): Promise<void> {
+    const { error } = await supabase.from("mensagem_template_pesquisa").delete().eq("id", id);
+    if (error) throw error;
+  },
+
+  // --- CAMPANHAS COEXY ---
+  async getCampanhas(pesquisaId?: string, objetoId?: string): Promise<CampanhaDisparo[]> {
+    let q = supabase
+      .from("disparo_campanha")
+      .select("*, objeto:objeto_id(nome), pesquisa:pesquisa_id(titulo, token)")
+      .order("created_at", { ascending: false });
+    if (pesquisaId) q = q.eq("pesquisa_id", pesquisaId);
+    if (objetoId) q = q.eq("objeto_id", objetoId);
+    const { data, error } = await q;
+    if (error) throw error;
+    return (data || []).map((row: any) => ({
+      ...row,
+      objeto_nome: row.objeto?.nome || null,
+      pesquisa_titulo: row.pesquisa?.titulo || null,
+      pesquisa_token: row.pesquisa?.token || null,
+    }));
+  },
+
+  async createCampanha(
+    payload: Omit<
+      CampanhaDisparo,
+      | "id"
+      | "created_at"
+      | "objeto_nome"
+      | "pesquisa_titulo"
+      | "pesquisa_token"
+      | "enviados_count"
+      | "entregues_count"
+      | "lidos_count"
+      | "respondidos_count"
+      | "erros_count"
+    >
+  ): Promise<CampanhaDisparo> {
+    const { data: userData } = await supabase.auth.getUser();
+    const { data, error } = await supabase
+      .from("disparo_campanha")
+      .insert({
+        ...payload,
+        provedor: "coexy",
+        criado_por: userData.user?.id || null,
+      })
+      .select("*, objeto:objeto_id(nome), pesquisa:pesquisa_id(titulo, token)")
+      .single();
+    if (error) throw error;
+    return {
+      ...data,
+      objeto_nome: data.objeto?.nome || null,
+      pesquisa_titulo: data.pesquisa?.titulo || null,
+      pesquisa_token: data.pesquisa?.token || null,
+    };
+  },
+
+  async updateCampanha(id: string, patch: Partial<CampanhaDisparo>): Promise<void> {
+    const { error } = await supabase
+      .from("disparo_campanha")
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq("id", id);
+    if (error) throw error;
+  },
+
+  async deleteCampanha(id: string): Promise<void> {
+    const { error } = await supabase.from("disparo_campanha").delete().eq("id", id);
+    if (error) throw error;
+  },
+
+  async getLogsCampanha(campanhaId: string): Promise<DisparoLog[]> {
+    const { data: logs, error } = await supabase
+      .from("disparo_whatsapp_log")
+      .select("*")
+      .eq("campanha_id", campanhaId)
+      .order("created_at", { ascending: false });
+    if (error) throw error;
+    if (!logs || logs.length === 0) return [];
+
+    const pesquisaIds = Array.from(new Set(logs.map((l: any) => l.pesquisa_id).filter(Boolean)));
+    const respMap = new Map<string, string>();
+    if (pesquisaIds.length > 0) {
+      const { data: resps } = await supabase
+        .from("resposta")
+        .select("pesquisa_id, beneficiario_id, funcionario_id, created_at")
+        .in("pesquisa_id", pesquisaIds);
+      (resps || []).forEach((r: any) => {
+        if (r.beneficiario_id) respMap.set(`${r.pesquisa_id}:b:${r.beneficiario_id}`, r.created_at);
+        if (r.funcionario_id) respMap.set(`${r.pesquisa_id}:f:${r.funcionario_id}`, r.created_at);
+      });
+    }
+
+    return logs.map((l: any) => {
+      const respEm =
+        (l.beneficiario_id && respMap.get(`${l.pesquisa_id}:b:${l.beneficiario_id}`)) ||
+        (l.funcionario_id && respMap.get(`${l.pesquisa_id}:f:${l.funcionario_id}`)) ||
+        null;
+      return {
+        ...l,
+        respondeu: Boolean(respEm),
+        respondeu_em: respEm,
+      };
+    });
   },
 };

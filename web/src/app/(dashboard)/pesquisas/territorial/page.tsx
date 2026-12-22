@@ -39,13 +39,10 @@ export default function TerritorialPage() {
 
         setTodasPesquisas(pesqsFiltradas)
 
-        const todasPergs: Pergunta[] = []
-        await Promise.all(
-          pesqsFiltradas.map(async (p: any) => {
-            const pergs = await dbService.getPerguntas(p.id)
-            todasPergs.push(...pergs)
-          })
-        )
+        const fluxoIds = Array.from(
+          new Set(pesqsFiltradas.map((p: any) => p.fluxo_id).filter(Boolean))
+        ) as string[]
+        const todasPergs = await dbService.getPerguntasByFluxos(fluxoIds)
         setPerguntas(todasPergs)
       } catch (err) {
         console.error(err)
