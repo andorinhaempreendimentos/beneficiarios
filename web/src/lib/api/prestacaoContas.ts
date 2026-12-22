@@ -9,8 +9,9 @@ async function getSupabase() {
   if (typeof window === 'undefined') {
     try {
       const cookieStore = await require('next/headers').cookies();
-      const url = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://qrzszjogxrrjqjkoowoi.supabase.co';
-      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_AoXvaZk10chLPIIwIWIskA_s4z1xCUY';
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      if (!url || !key) throw new Error('Variáveis NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY ausentes.');
       return createServerClient<Database>(url, key, {
         cookies: { getAll() { return cookieStore.getAll(); }, setAll() {} },
       });
@@ -1003,14 +1004,24 @@ export const prestacaoContasApi = {
   /**
    * Lista o histórico de relatórios emitidos
    */
-  async listarHistorico(objetoId?: string) {
+  async listarHistorico(
+    filtro?: string | { objetoId?: string; tipoPeriodo?: string }
+  ) {
     const sb = await getSupabase();
+    const objetoId =
+      typeof filtro === 'string' ? filtro : filtro?.objetoId;
+    const tipoPeriodo =
+      typeof filtro === 'object' && filtro !== null ? filtro.tipoPeriodo : undefined;
+
     let q = sb
       .from('relatorios_prestacao_contas')
-      .select('*, objetos(nome), usuarios(nome_completo)')
+      .select(
+        '*, objetos!relatorios_prestacao_contas_objeto_id_fkey(id, nome, termo_de_fomento), usuarios!relatorios_prestacao_contas_emitido_por_id_fkey(nome_completo)'
+      )
       .order('created_at', { ascending: false });
 
     if (objetoId) q = q.eq('objeto_id', objetoId);
+    if (tipoPeriodo) q = q.eq('tipo_periodo', tipoPeriodo);
 
     const { data, error } = await q;
     if (error) throw error;
@@ -1024,7 +1035,9 @@ export const prestacaoContasApi = {
     const sb = await getSupabase();
     const { data, error } = await sb
       .from('relatorios_prestacao_contas')
-      .select('*, objetos(*), usuarios(nome_completo)')
+      .select(
+        '*, objetos!relatorios_prestacao_contas_objeto_id_fkey(*), usuarios!relatorios_prestacao_contas_emitido_por_id_fkey(nome_completo)'
+      )
       .eq('id', id)
       .single();
 

@@ -1,17 +1,40 @@
 "use client";
 
 import { useState } from "react";
-import { formatarData } from "@/lib/utils";
+import { formatarData, getMensagemErro } from "@/lib/utils";
 import type { DadosRelatorioPrestacaoContas } from "@/lib/api/prestacaoContas";
 import { Badge, Button } from "@/components/ui";
+import { useToast } from "@/components/providers/ToastProvider";
 import { Printer, FileDown, Save, Edit3, CheckCircle2, AlertCircle } from "lucide-react";
 import { exportarRelatorioPrestacaoContasDocx } from "@/lib/export/exportarPrestacaoContasDocx";
 import { exportarRelatorioPrestacaoContasPdf } from "@/lib/export/exportarPrestacaoContasPdf";
 
+export interface PareceresPrestacaoContas {
+  justificativaMetas?: string;
+  impactoSocialTexto?: string;
+  conclusaoTexto?: string;
+}
+
+export interface SignatarioItem {
+  nome: string;
+  cargo: string;
+}
+
+export interface SignatariosPrestacaoContas {
+  responsavelElaboracao?: SignatarioItem;
+  coordenadorGeral?: SignatarioItem;
+  representanteLegal?: SignatarioItem;
+}
+
 interface Props {
   dados: DadosRelatorioPrestacaoContas;
-  onSalvar?: (pareceres: any, signatarios: any) => void;
+  onSalvar?: (
+    pareceres: Required<PareceresPrestacaoContas>,
+    signatarios: Required<SignatariosPrestacaoContas>
+  ) => void;
   salvando?: boolean;
+  pareceresIniciais?: PareceresPrestacaoContas | null;
+  signatariosIniciais?: SignatariosPrestacaoContas | null;
 }
 
 function getSituacaoMeta(realizado: number, previsto: number): { texto: string; tone: "green" | "amber" | "zinc" } {
@@ -22,35 +45,51 @@ function getSituacaoMeta(realizado: number, previsto: number): { texto: string; 
   return { texto: "Não Iniciada", tone: "zinc" };
 }
 
-export function RelatorioPrestacaoContasView({ dados, onSalvar, salvando }: Props) {
+export function RelatorioPrestacaoContasView({
+  dados,
+  onSalvar,
+  salvando,
+  pareceresIniciais,
+  signatariosIniciais,
+}: Props) {
+  const { toast } = useToast();
   const { objeto, organizacao, periodo, resumoIndicadores, execucaoPorNucleo, beneficiarios, beneficiariosLista, frequencia, atividadesRealizadas, supervisoes, recursosHumanos, materiais, cumprimentoMetas, registroFotografico, ocorrencias } = dados;
 
   // Estados editáveis para justificativas e pareceres
   const [justificativaMetas, setJustificativaMetas] = useState(
-    "Todas as metas pactuadas no Plano de Trabalho foram integralmente executadas dentro dos padrões de excelência técnica e metodológica estabelecidos, com ampla adesão comunitária e frequência superior à meta mínima pactuada."
+    pareceresIniciais?.justificativaMetas ||
+      "Todas as metas pactuadas no Plano de Trabalho foram integralmente executadas dentro dos padrões de excelência técnica e metodológica estabelecidos, com ampla adesão comunitária e frequência superior à meta mínima pactuada."
   );
 
   const [impactoSocialTexto, setImpactoSocialTexto] = useState(
-    `Durante o período de ${formatarData(periodo.dataInicio)} a ${formatarData(periodo.dataFim)}, a execução do projeto ${objeto.nome} gerou impacto direto na vida de ${beneficiarios.totalCadastrados} crianças e adolescentes, com foco prioritário em famílias em situação de vulnerabilidade social (${beneficiarios.percentualVulnerabilidade}% dos matriculados). Destacam-se o fortalecimento da convivência comunitária, a promoção da disciplina e cooperação por meio do futebol/futsal com metodologia Gol do Brasil da CBF, e a melhoria no rendimento escolar dos participantes.`
+    pareceresIniciais?.impactoSocialTexto ||
+      `Durante o período de ${formatarData(periodo.dataInicio)} a ${formatarData(periodo.dataFim)}, a execução do projeto ${objeto.nome} gerou impacto direto na vida de ${beneficiarios.totalCadastrados} crianças e adolescentes, com foco prioritário em famílias em situação de vulnerabilidade social (${beneficiarios.percentualVulnerabilidade}% dos matriculados). Destacam-se o fortalecimento da convivência comunitária, a promoção da disciplina e cooperação por meio do futebol/futsal com metodologia Gol do Brasil da CBF, e a melhoria no rendimento escolar dos participantes.`
   );
 
   const [conclusaoTexto, setConclusaoTexto] = useState(
-    `Diante do exposto, atesta-se que as atividades previstas no Plano de Trabalho foram rigorosamente executadas, atendendo aos objetivos da parceria celebrada sob o ${objeto.termoDeFomento || "Termo de Parceria"} com o ${objeto.concedente?.nome || "Órgão Concedente"}, demonstrando a boa e regular aplicação dos recursos e o cumprimento pleno da finalidade pública e social.`
+    pareceresIniciais?.conclusaoTexto ||
+      `Diante do exposto, atesta-se que as atividades previstas no Plano de Trabalho foram rigorosamente executadas, atendendo aos objetivos da parceria celebrada sob o ${objeto.termoDeFomento || "Termo de Parceria"} com o ${objeto.concedente?.nome || "Órgão Concedente"}, demonstrando a boa e regular aplicação dos recursos e o cumprimento pleno da finalidade pública e social.`
   );
 
   // Signatários
-  const [responsavelElaboracao, setResponsavelElaboracao] = useState({
-    nome: "—",
-    cargo: "Responsável pela elaboração do relatório",
-  });
-  const [coordenadorGeral, setCoordenadorGeral] = useState({
-    nome: "—",
-    cargo: "Coordenação do Projeto",
-  });
-  const [representanteLegal, setRepresentanteLegal] = useState({
-    nome: organizacao?.nomeResponsavel || "—",
-    cargo: `Representante legal${organizacao?.nome ? ` - ${organizacao.nome}` : ""}`,
-  });
+  const [responsavelElaboracao, setResponsavelElaboracao] = useState<SignatarioItem>(
+    signatariosIniciais?.responsavelElaboracao || {
+      nome: "—",
+      cargo: "Responsável pela elaboração do relatório",
+    }
+  );
+  const [coordenadorGeral, setCoordenadorGeral] = useState<SignatarioItem>(
+    signatariosIniciais?.coordenadorGeral || {
+      nome: "—",
+      cargo: "Coordenação do Projeto",
+    }
+  );
+  const [representanteLegal, setRepresentanteLegal] = useState<SignatarioItem>(
+    signatariosIniciais?.representanteLegal || {
+      nome: organizacao?.nomeResponsavel || "—",
+      cargo: `Representante legal${organizacao?.nome ? ` - ${organizacao.nome}` : ""}`,
+    }
+  );
 
   // Estados individuais de edição
   const [editandoMetas, setEditandoMetas] = useState(false);
@@ -103,8 +142,8 @@ export function RelatorioPrestacaoContasView({ dados, onSalvar, salvando }: Prop
         },
         anexosSelecionados
       );
-    } catch (err: any) {
-      alert("Erro ao gerar PDF oficial: " + (err.message || err));
+    } catch (err: unknown) {
+      toast.error("Erro ao gerar PDF oficial: " + getMensagemErro(err));
     } finally {
       setExportandoPdf(false);
     }
@@ -127,8 +166,8 @@ export function RelatorioPrestacaoContasView({ dados, onSalvar, salvando }: Prop
         },
         anexosSelecionados
       );
-    } catch (err: any) {
-      alert("Erro ao exportar DOCX: " + (err.message || err));
+    } catch (err: unknown) {
+      toast.error("Erro ao exportar DOCX: " + getMensagemErro(err));
     } finally {
       setExportandoDocx(false);
     }
