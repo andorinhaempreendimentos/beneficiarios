@@ -1,56 +1,270 @@
 "use client";
 
-import { useParams, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useParams } from "next/navigation";
+import { useCallback, useState } from "react";
+import { AlertCircle, RotateCcw } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useToast } from "@/components/providers/ToastProvider";
-import { Card, PageHeader, Field, LinkButton } from "@/components/ui";
+import { Button, Card, Field, LinkButton, PageHeader } from "@/components/ui";
 import { useQuery } from "@/lib/hooks/useQuery";
-import { pendenciasGeraisApi, type PendenciaGeralApi } from "@/lib/api/services";
-import { formatarData } from "@/lib/utils";
+import { createClient } from "@/lib/supabase/client";
+import { coordenadoresApi } from "@/lib/api/coordenadores";
+import { pendenciasGeraisApi, type NucleoApi, type PendenciaGeralApi } from "@/lib/api/services";
+import { formatarData, getMensagemErro, isErroNaoEncontrado } from "@/lib/utils";
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const statusLabel: Record<string, string> = {
+  aberta: "Aberta",
+  em_andamento: "Em andamento",
+  resolvida: "Resolvida",
+  cancelada: "Cancelada",
+};
+
+const gravidadeLabel: Record<string, string> = {
+  baixa: "Baixa",
+  media: "Média",
+  alta: "Alta",
+  critica: "Crítica",
+};
+
+const tipoLabel: Record<string, string> = {
+  estrutura: "Estrutura",
+  material: "Material",
+  professor: "Professor",
+  beneficiario: "Beneficiário",
+  outro: "Outro",
+};
+
+async function comMensagemErro<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    throw new Error(getMensagemErro(err));
+  }
+}
 
 export default function DetalhesPendenciaPage() {
   const { id } = useParams<{ id: string }>();
-  const router = useRouter();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
+  const userId = user?.id ?? null;
+  const isCoordenador = Boolean(user?.isCoordenador);
+  const idValido = typeof id === "string" && UUID_REGEX.test(id);
+
   const { toast } = useToast();
   const [resolvendoForm, setResolvendoForm] = useState(false);
   const [providencias, setProvidencias] = useState("");
   const [obsResolucao, setObsResolucao] = useState("");
   const [salvando, setSalvando] = useState(false);
 
-  const { data: p, loading, refetch } = useQuery<PendenciaGeralApi>(
-    () => pendenciasGeraisApi.get(id),
-    [id],
+  const {
+    data: permissoes,
+    loading: loadingPermissoes,
+    error: erroPermissoes,
+    refetch: refetchPermissoes,
+  } = useQuery<{ listar: boolean; editar: boolean }>(
+    async () => {
+      if (authLoading || !userId) return { listar: false, editar: false };
+      const sb = createClient();
+      const [resListar, resEditar] = await Promise.all([
+        sb.rpc("has_permissao", { p_modulo: "pendencias_gerais", p_acao: "listar" }),
+        sb.rpc("has_permissao", { p_modulo: "pendencias_gerais", p_acao: "editar" }),
+      ]);
+      const erroRpc = [resListar.error, resEditar.error].find(Boolean);
+      if (erroRpc) throw new Error(getMensagemErro(erroRpc));
+      return {
+        listar: Boolean(resListar.data),
+        editar: Boolean(resEditar.data),
+      };
+    },
+    [authLoading, userId],
   );
 
+  const podeListar = !authLoading && !loadingPermissoes && Boolean(permissoes?.listar);
+  const podeEditar = podeListar && Boolean(permissoes?.editar);
+
+  const {
+    data: meusNucleos,
+    loading: loadingEscopoCoord,
+    error: erroEscopoCoord,
+    refetch: refetchEscopoCoord,
+  } = useQuery<NucleoApi[]>(
+    async () => {
+      if (!podeListar || !isCoordenador) return [];
+      return comMensagemErro(() => coordenadoresApi.getMeusNucleos());
+    },
+    [podeListar, isCoordenador, userId],
+  );
+
+  const prontoParaBuscar =
+    podeListar && idValido && (!isCoordenador || (!loadingEscopoCoord && !erroEscopoCoord));
+
+  const {
+    data: pendenciaResultado,
+    loading: loadingPendencia,
+    error: erroPendencia,
+    refetch: refetchPendencia,
+  } = useQuery<{ pendencia: PendenciaGeralApi | null; naoEncontrado: boolean }>(
+    async () => {
+      if (!prontoParaBuscar) return { pendencia: null, naoEncontrado: false };
+      try {
+        const encontrada = await pendenciasGeraisApi.get(id);
+        return { pendencia: encontrada, naoEncontrado: false };
+      } catch (err) {
+        if (isErroNaoEncontrado(err)) return { pendencia: null, naoEncontrado: true };
+        throw new Error(getMensagemErro(err));
+      }
+    },
+    [prontoParaBuscar, id],
+  );
+
+  const p = pendenciaResultado?.pendencia ?? null;
+  const naoEncontrado = !idValido || Boolean(pendenciaResultado?.naoEncontrado);
+
+  const nucleoAutorizadoCoord =
+    !isCoordenador || !p?.nucleoId || (meusNucleos ?? []).some((n) => n.id === p.nucleoId);
+
+  const voltarHref = isCoordenador ? "/coordenador/pendencias-gerais" : "/pendencias-gerais";
+
+  const refetchTudo = useCallback(() => {
+    if (erroPermissoes) refetchPermissoes();
+    if (erroEscopoCoord) refetchEscopoCoord();
+    refetchPendencia();
+  }, [
+    erroPermissoes,
+    refetchPermissoes,
+    erroEscopoCoord,
+    refetchEscopoCoord,
+    refetchPendencia,
+  ]);
+
   async function resolver() {
-    if (!providencias.trim()) { toast.error("Descreva as providências tomadas."); return; }
+    if (!providencias.trim()) {
+      toast.error("Descreva as providências tomadas.");
+      return;
+    }
     setSalvando(true);
     try {
       await pendenciasGeraisApi.resolver(id, {
         providencias: providencias.trim(),
-        resolvidoPorId: user?.refId || user?.id || p?.createdById || "",
+        resolvidoPorId: user?.entidadeId ?? null,
         observacoesResolucao: obsResolucao.trim() || undefined,
       });
       toast.success("Pendência resolvida.");
       setResolvendoForm(false);
-      refetch();
-    } catch (err: any) {
-      toast.error(err?.message ?? "Erro ao resolver.");
+      refetchPendencia();
+    } catch (err) {
+      toast.error(getMensagemErro(err, "Erro ao resolver pendência."));
     } finally {
       setSalvando(false);
     }
   }
 
-  if (loading) return <div className="py-16 text-center text-sm text-zinc-400">Carregando…</div>;
-  if (!p) return <div className="py-16 text-center text-sm text-zinc-400">Pendência não encontrada.</div>;
+  const erroAtual = erroPermissoes || erroEscopoCoord || erroPendencia;
+  const loadingDados =
+    authLoading ||
+    loadingPermissoes ||
+    (podeListar &&
+      idValido &&
+      ((isCoordenador && loadingEscopoCoord) || (prontoParaBuscar && loadingPendencia)));
+
+  if (!authLoading && !loadingPermissoes && !podeListar && !erroPermissoes) {
+    return (
+      <div className="flex flex-col gap-6 pb-12">
+        <PageHeader
+          title="Detalhes da Pendência"
+          description="Ocorrência do núcleo"
+          actions={<LinkButton href={voltarHref} variant="secondary">Voltar</LinkButton>}
+        />
+        <Card className="p-6">
+          <div className="flex items-center gap-2 text-sm text-amber-700">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>Seu perfil não possui permissão para visualizar pendências.</span>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
+  if (loadingDados) {
+    return <div className="py-16 text-center text-sm text-zinc-400">Carregando…</div>;
+  }
+
+  if (erroAtual) {
+    return (
+      <div className="flex flex-col gap-6 pb-12">
+        <PageHeader
+          title="Detalhes da Pendência"
+          description="Ocorrência do núcleo"
+          actions={<LinkButton href={voltarHref} variant="secondary">Voltar</LinkButton>}
+        />
+        <Card className="p-4 border-red-200 bg-red-50">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-red-700">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>Erro ao carregar pendência: {erroAtual}</span>
+            </div>
+            <Button
+              variant="secondary"
+              onClick={refetchTudo}
+              className="flex items-center gap-1.5 text-xs cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Tentar novamente</span>
+            </Button>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
+  if (naoEncontrado || !p) {
+    return (
+      <div className="flex flex-col gap-6 pb-12">
+        <PageHeader
+          title="Pendência não encontrada"
+          description="A pendência informada não existe ou foi removida."
+          actions={<LinkButton href={voltarHref} variant="secondary">Voltar</LinkButton>}
+        />
+        <Card className="p-6">
+          <div className="flex items-center gap-2 text-sm text-zinc-600">
+            <AlertCircle className="h-4 w-4 shrink-0 text-zinc-400" />
+            <span>Não foi possível localizar os dados desta pendência.</span>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!nucleoAutorizadoCoord) {
+    return (
+      <div className="flex flex-col gap-6 pb-12">
+        <PageHeader
+          title="Detalhes da Pendência"
+          description="Ocorrência do núcleo"
+          actions={<LinkButton href={voltarHref} variant="secondary">Voltar</LinkButton>}
+        />
+        <Card className="p-6">
+          <div className="flex items-center gap-2 text-sm text-amber-700">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>Esta pendência pertence a um núcleo não vinculado ao seu perfil de coordenação.</span>
+          </div>
+        </Card>
+      </div>
+    );
+  }
 
   const gravidadeCor: Record<string, string> = {
-    baixa: "text-zinc-600", media: "text-amber-600", alta: "text-orange-600", critica: "text-red-600",
+    baixa: "text-zinc-600",
+    media: "text-amber-600",
+    alta: "text-orange-600",
+    critica: "text-red-600",
   };
   const statusCor: Record<string, string> = {
-    aberta: "text-red-600", em_andamento: "text-sky-600", resolvida: "text-green-600", cancelada: "text-zinc-400",
+    aberta: "text-red-600",
+    em_andamento: "text-sky-600",
+    resolvida: "text-green-600",
+    cancelada: "text-zinc-400",
   };
 
   return (
@@ -59,14 +273,11 @@ export default function DetalhesPendenciaPage() {
         title={p.titulo}
         description={`Pendência · ${p.nucleo?.identificacao ?? ""}`}
         actions={
-          <div className="flex items-center gap-2">
-            <LinkButton
-              href={user?.isCoordenador ? "/coordenador/pendencias-gerais" : "/pendencias-gerais"}
-              variant="secondary"
-            >
+          <div className="flex flex-wrap items-center gap-2">
+            <LinkButton href={voltarHref} variant="secondary">
               Voltar
             </LinkButton>
-            {p.status !== "resolvida" && p.status !== "cancelada" && (
+            {podeEditar && p.status !== "resolvida" && p.status !== "cancelada" && (
               <button
                 type="button"
                 onClick={() => setResolvendoForm(true)}
@@ -83,14 +294,14 @@ export default function DetalhesPendenciaPage() {
         <div className="p-5 grid grid-cols-2 md:grid-cols-4 gap-4 text-sm border-b border-zinc-100">
           <div>
             <p className="text-xs text-zinc-400">Status</p>
-            <p className={`font-semibold capitalize ${statusCor[p.status] ?? "text-zinc-700"}`}>
-              {p.status.replace("_", " ")}
+            <p className={`font-semibold ${statusCor[p.status] ?? "text-zinc-700"}`}>
+              {statusLabel[p.status] ?? p.status}
             </p>
           </div>
           <div>
             <p className="text-xs text-zinc-400">Gravidade</p>
-            <p className={`font-semibold capitalize ${gravidadeCor[p.gravidade] ?? "text-zinc-700"}`}>
-              {p.gravidade}
+            <p className={`font-semibold ${gravidadeCor[p.gravidade] ?? "text-zinc-700"}`}>
+              {gravidadeLabel[p.gravidade] ?? p.gravidade}
             </p>
           </div>
           <div>
@@ -103,7 +314,7 @@ export default function DetalhesPendenciaPage() {
                 </span>
               </p>
             ) : (
-              <p className="font-medium text-zinc-700 capitalize">{p.tipo}</p>
+              <p className="font-medium text-zinc-700">{tipoLabel[p.tipo] ?? p.tipo}</p>
             )}
           </div>
           <div>
@@ -118,6 +329,18 @@ export default function DetalhesPendenciaPage() {
             <p className="text-xs text-zinc-400">Criado em</p>
             <p className="font-medium text-zinc-700">{formatarData(p.criadoEm)}</p>
           </div>
+          {p.criador?.nome && (
+            <div>
+              <p className="text-xs text-zinc-400">Registrado por</p>
+              <p className="font-medium text-zinc-700">{p.criador.nome}</p>
+            </div>
+          )}
+          {p.resolvidoPor?.nome && (
+            <div>
+              <p className="text-xs text-zinc-400">Resolvido por</p>
+              <p className="font-medium text-zinc-700">{p.resolvidoPor.nome}</p>
+            </div>
+          )}
         </div>
         <div className="p-5">
           <p className="text-xs text-zinc-400 mb-1">Descrição</p>
@@ -137,14 +360,14 @@ export default function DetalhesPendenciaPage() {
         )}
         {p.dataResolucao && (
           <div className="px-5 pb-5 text-xs text-green-600">
-            Resolvida em {formatarData(p.dataResolucao)}
+            Resolvida em {formatarData(p.dataResolucao, true)}
           </div>
         )}
       </Card>
 
       {/* Modal resolução */}
-      {resolvendoForm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+      {resolvendoForm && podeEditar && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl border border-zinc-200">
             <h3 className="text-base font-bold text-zinc-900 mb-4">Registrar resolução</h3>
             <div className="flex flex-col gap-4">
@@ -170,7 +393,8 @@ export default function DetalhesPendenciaPage() {
               <button
                 type="button"
                 onClick={() => setResolvendoForm(false)}
-                className="flex-1 rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+                disabled={salvando}
+                className="flex-1 rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 cursor-pointer"
               >
                 Cancelar
               </button>
