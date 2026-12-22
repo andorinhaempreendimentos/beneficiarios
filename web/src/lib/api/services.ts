@@ -4497,7 +4497,12 @@ export const usuariosApi = {
     const sb = await getSupabase();
     const { page, limit, from, to } = paginar(num(p?.page), num(p?.limit));
     let q = sb.from('usuarios').select('*', { count: 'exact' }).is('deleted_at', null);
-    if (p?.busca) q = q.or(`nome_completo.ilike.%${p.busca}%,email.ilike.%${p.busca}%`);
+    if (p?.busca) {
+      const cleanBusca = String(p.busca).replace(/[,()%*\\]/g, ' ').trim();
+      if (cleanBusca) {
+        q = q.or(`nome_completo.ilike.%${cleanBusca}%,email.ilike.%${cleanBusca}%`);
+      }
+    }
     if (p?.perfilId) q = q.eq('perfil_id', String(p.perfilId));
     if (bool(p?.ativo) !== undefined) q = q.eq('ativo', bool(p?.ativo)!);
     const { data, count, error } = await q.order('created_at', { ascending: false }).range(from, to);

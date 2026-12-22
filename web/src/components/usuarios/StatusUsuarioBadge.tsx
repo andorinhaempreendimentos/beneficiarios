@@ -8,10 +8,9 @@ import { statusUsuarioTone, statusUsuarioLabel } from "@/lib/status";
 import type { StatusUsuario } from "@/lib/types";
 import { useToast } from "@/components/providers/ToastProvider";
 
-const OPCOES: { value: StatusUsuario; label: string; tone: "zinc" | "green" | "red" }[] = [
+const OPCOES: { value: "ativo" | "inativo"; label: string; tone: "zinc" | "green" }[] = [
   { value: "ativo", label: "Ativo", tone: "green" },
   { value: "inativo", label: "Inativo", tone: "zinc" },
-  { value: "bloqueado", label: "Bloqueado", tone: "red" },
 ];
 
 interface StatusUsuarioBadgeProps {
@@ -48,7 +47,7 @@ export function StatusUsuarioBadge({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  async function handleSelect(novoStatus: StatusUsuario) {
+  async function handleSelect(novoStatus: "ativo" | "inativo") {
     setOpen(false);
     if (novoStatus === statusState) return;
 
@@ -57,7 +56,7 @@ export function StatusUsuarioBadge({
     setLoading(true);
 
     try {
-      await usuariosApi.update(usuarioId, { status: novoStatus });
+      await usuariosApi.update(usuarioId, { ativo: novoStatus === "ativo" });
       toast.success(
         `Status do usuário alterado para ${statusUsuarioLabel[novoStatus] ?? novoStatus}!`
       );
@@ -111,11 +110,7 @@ export function StatusUsuarioBadge({
                 <div className="flex items-center gap-2">
                   <span
                     className={`h-2 w-2 rounded-full ${
-                      op.value === "ativo"
-                        ? "bg-green-500"
-                        : op.value === "bloqueado"
-                        ? "bg-red-500"
-                        : "bg-zinc-400"
+                      op.value === "ativo" ? "bg-green-500" : "bg-zinc-400"
                     }`}
                   />
                   <span>{op.label}</span>

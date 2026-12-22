@@ -2,15 +2,33 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Badge, Card, CardBody, CardHeader, LinkButton, PageHeader } from "@/components/ui";
 import { usuariosApi, perfisApi } from "@/lib/api/services";
-import { statusUsuarioLabel, statusUsuarioTone } from "@/lib/status";
+import { statusUsuarioTone } from "@/lib/status";
 import { formatarData } from "@/lib/utils";
-import type { StatusUsuario } from "@/lib/types";
 
 const MODULO_LABEL: Record<string, string> = {
-  objetos: "Objetos", organizacoes: "Organizações", nucleos: "Núcleos",
-  turmas: "Turmas", inscricoes: "Inscrições", atividades: "Atividades",
-  beneficiarios: "Beneficiários", funcionarios: "Pessoal", equipamentos: "Equipamentos",
-  relatorios: "Relatórios", configuracoes: "Configurações", usuarios: "Usuários",
+  objetos: "Objetos",
+  organizacoes: "Organizações",
+  concedentes: "Concedentes",
+  regioes: "Regiões",
+  nucleos: "Núcleos",
+  grupos: "Turmas / Grupos",
+  turmas: "Turmas",
+  faixas_etarias: "Faixas Etárias",
+  inscricoes: "Inscrições",
+  atividades: "Atividades",
+  aulas: "Aulas / Sessões",
+  beneficiarios: "Beneficiários",
+  funcionarios: "Funcionários",
+  coordenadores: "Coordenadores",
+  equipamentos: "Equipamentos",
+  estoque: "Estoque",
+  supervisoes: "Supervisões",
+  pendencias_gerais: "Pendências",
+  relatorios: "Relatórios",
+  pesquisas: "Pesquisas",
+  configuracoes: "Configurações",
+  usuarios: "Usuários",
+  perfis: "Perfis de Acesso",
 };
 
 const ACAO_LABEL: Record<string, string> = {
@@ -52,6 +70,14 @@ export default async function UsuarioDetailPage({ params }: Props) {
             <div className="flex justify-between">
               <span className="text-zinc-500">Perfil</span>
               <Badge tone="sky">{perfil?.nome ?? "—"}</Badge>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-zinc-500">Tipo</span>
+              <span className="text-zinc-700 capitalize">{usuario.tipo ?? "—"}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-zinc-500">É Professor?</span>
+              <span className="text-zinc-700">{usuario.isProfessor ? "Sim" : "Não"}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-zinc-500">Criado em</span>

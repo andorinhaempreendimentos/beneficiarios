@@ -18,6 +18,7 @@ import {
   type ViewMode,
 } from "@/components/ui";
 import { useQuery } from "@/lib/hooks/useQuery";
+import { useToast } from "@/components/providers/ToastProvider";
 import { usuariosApi, perfisApi, type Paginated, type UsuarioApi, type PerfilApi } from "@/lib/api/services";
 import { formatarData } from "@/lib/utils";
 import { StatusUsuarioBadge } from "@/components/usuarios/StatusUsuarioBadge";
@@ -26,11 +27,13 @@ const PER_PAGE = 15;
 const EMPTY = { busca: "", perfilId: "", ativo: "" };
 
 export default function UsuariosPage() {
+  const { toast } = useToast();
   const [filtros, setFiltros] = useState(EMPTY);
   const [ativos, setAtivos] = useState(EMPTY);
   const [pagina, setPagina] = useState(1);
   const [viewMode, setViewMode] = useState<ViewMode>("cards");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [atualizandoProfId, setAtualizandoProfId] = useState<string | null>(null);
   const isFirstMount = useRef(true);
 
   useEffect(() => {
@@ -45,7 +48,7 @@ export default function UsuariosPage() {
     return () => clearTimeout(timer);
   }, [filtros]);
 
-  const { data: pageData, loading } = useQuery<Paginated<UsuarioApi>>(
+  const { data: pageData, loading, error, refetch } = useQuery<Paginated<UsuarioApi>>(
     () => usuariosApi.list({ ...ativos, page: pagina, limit: PER_PAGE }),
     [ativos, pagina],
   );
@@ -74,6 +77,53 @@ export default function UsuariosPage() {
   };
 
   const allSelected = resultado.length > 0 && selectedIds.length === resultado.length;
+
+  const handleToggleProfessor = async (u: UsuarioApi, novoVal: boolean) => {
+    setAtualizandoProfId(u.id);
+    try {
+      await usuariosApi.update(u.id, { isProfessor: novoVal });
+      toast.success(
+        novoVal
+          ? `${u.nomeCompleto} marcado como professor.`
+          : `${u.nomeCompleto} removido da função de professor.`
+      );
+      refetch();
+    } catch (err: any) {
+      toast.error(err?.message || "Erro ao atualizar usuário.");
+    } finally {
+      setAtualizandoProfId(null);
+    }
+  };
+
+  const handleExportarSelecionados = () => {
+    const selecionados = resultado.filter((u) => selectedIds.includes(u.id));
+    if (selecionados.length === 0) return;
+    const escapeCsv = (val: string) => `"${String(val ?? "").replace(/"/g, '""')}"`;
+    const header = ["Nome", "E-mail", "Perfil", "Tipo", "É Professor?", "Status", "Criado em"];
+    const rows = selecionados.map((u) => {
+      const perfil = perfis.find((p) => p.id === u.perfilId);
+      return [
+        u.nomeCompleto,
+        u.email,
+        perfil?.nome ?? "",
+        u.tipo ?? "",
+        u.isProfessor ? "Sim" : "Não",
+        u.ativo ? "Ativo" : "Inativo",
+        formatarData(u.criadoEm),
+      ].map(escapeCsv).join(";");
+    });
+    const csv = "\uFEFF" + [header.map(escapeCsv).join(";"), ...rows].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `usuarios_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    toast.success(`${selecionados.length} usuário(s) exportado(s).`);
+  };
 
   return (
     <div className="flex flex-col gap-6 pb-12">
@@ -111,7 +161,19 @@ export default function UsuariosPage() {
 
       <Card>
         {loading && <div className="px-5 py-8 text-center text-sm text-zinc-400">Carregando…</div>}
-        {!loading && (
+        {!loading && error && (
+          <div className="px-5 py-10 text-center space-y-3">
+            <p className="text-sm font-medium text-red-600">Erro ao carregar usuários: {error}</p>
+            <button
+              type="button"
+              onClick={refetch}
+              className="px-4 py-1.5 rounded-lg border border-zinc-200 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+            >
+              Tentar novamente
+            </button>
+          </div>
+        )}
+        {!loading && !error && (
           <>
             {viewMode === "cards" ? (
               <div className="p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -157,7 +219,7 @@ export default function UsuariosPage() {
                               {u.nomeCompleto}
                             </Link>
                           </div>
-                          <StatusUsuarioBadge usuarioId={u.id} statusAtual={u.ativo ? "ativo" : "inativo"} />
+                          <StatusUsuarioBadge usuarioId={u.id} statusAtual={u.ativo ? "ativo" : "inativo"} onStatusChange={refetch} />
                         </div>
 
                         {/* Informação de Perfil e Tipo */}
@@ -235,11 +297,8 @@ export default function UsuariosPage() {
                               <input
                                 type="checkbox"
                                 checked={Boolean(u.isProfessor)}
-                                onChange={async (e) => {
-                                  const novoVal = e.target.checked;
-                                  await usuariosApi.update(u.id, { isProfessor: novoVal });
-                                  window.location.reload();
-                                }}
+                                disabled={atualizandoProfId === u.id}
+                                onChange={(e) => handleToggleProfessor(u, e.target.checked)}
                                 className="sr-only peer"
                               />
                               <div className="w-11 h-6 bg-zinc-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-sky-600"></div>
@@ -249,7 +308,7 @@ export default function UsuariosPage() {
                             </label>
                           </td>
                           <td className="px-5 py-3">
-                            <StatusUsuarioBadge usuarioId={u.id} statusAtual={u.ativo ? "ativo" : "inativo"} />
+                            <StatusUsuarioBadge usuarioId={u.id} statusAtual={u.ativo ? "ativo" : "inativo"} onStatusChange={refetch} />
                           </td>
                           <td className="px-5 py-3 text-zinc-600">{formatarData(u.criadoEm)}</td>
                           <td className="px-5 py-3 text-right">
@@ -278,11 +337,11 @@ export default function UsuariosPage() {
       >
         <button
           type="button"
-          onClick={() => alert(`Exportando ${selectedIds.length} usuário(s)...`)}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-100 transition-colors"
+          onClick={handleExportarSelecionados}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-100 transition-colors cursor-pointer"
         >
           <Download className="h-3.5 w-3.5" />
-          <span>Exportar</span>
+          <span>Exportar CSV</span>
         </button>
       </BulkActionsBar>
     </div>
