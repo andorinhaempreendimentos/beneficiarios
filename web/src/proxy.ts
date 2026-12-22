@@ -10,8 +10,6 @@ const PUBLIC_PATHS = [
   "/inscricao",
   "/ponto",
   "/r",
-  "/conferencia-professores",
-  "/conferencia-beneficiarios",
   "/cadastro-alunos",
   "/tutorial-professores",
 ];

@@ -83,8 +83,6 @@ export function Sidebar() {
         { href: "/coordenador/pendencias-gerais", label: "Pendências", group: "Gestão", icon: AlertCircle, keywords: ["alertas", "avisos", "problemas"] },
         { href: "/coordenador/estoque", label: "Estoque", group: "Patrimônio", icon: Package, keywords: ["materiais", "itens", "patrimonio", "equipamentos"] },
         { href: "/pesquisas", label: "Pesquisas", group: "Pesquisas", icon: ClipboardList, keywords: ["questionarios", "formularios", "surveys"] },
-        { href: "/conferencia-professores/respostas", label: "Conf. Horários", group: "Gestão", icon: CalendarCheck, keywords: ["ponto", "horarios", "frequencia", "professores"] },
-        { href: "/conferencia-beneficiarios/respostas", label: `Conf. ${t("beneficiario", "Beneficiário", true)}`, group: "Gestão", icon: Users, keywords: ["alunos", "presenca", "frequencia", "beneficiarios"] },
       ];
     }
 
@@ -130,8 +128,6 @@ export function Sidebar() {
       { href: "/supervisoes", label: "Supervisões", group: "Gestão", icon: ClipboardCheck, keywords: ["visitas", "acompanhamento", "auditoria"] },
       { href: "/pendencias-gerais", label: "Pendências", group: "Gestão", icon: AlertCircle, keywords: ["alertas", "problemas", "inconsistencias", "erros"] },
       { href: "/relatorios", label: "Relatórios", group: "Gestão", icon: FileBarChart, keywords: ["prestacao", "contas", "dados", "estatisticas", "exportar", "frequencia"] },
-      { href: "/conferencia-professores/respostas", label: "Conf. Horários", group: "Gestão", icon: CalendarCheck, keywords: ["ponto", "horarios", "frequencia", "professores"] },
-      { href: "/conferencia-beneficiarios/respostas", label: `Conf. ${beneficiarioPlural}`, group: "Gestão", icon: Users, keywords: ["alunos", "presenca", "chamada", "beneficiarios"] },
 
       // Pesquisas
       { href: "/pesquisas", label: "Pesquisas", group: "Pesquisas", icon: ClipboardList, keywords: ["formularios", "questionarios", "surveys"] },
@@ -170,8 +166,6 @@ export function Sidebar() {
     "/supervisoes",
     "/pendencias-gerais",
     "/relatorios",
-    "/conferencia-professores",
-    "/conferencia-beneficiarios",
   ].some((p) => pathname.startsWith(p));
   const pesquisasAtivo = pathname.startsWith("/pesquisas");
   const sistemaAtivo = ["/usuarios", "/configuracoes"].some((p) => pathname.startsWith(p));
@@ -421,8 +415,6 @@ export function Sidebar() {
               {navLink("/coordenador/pendencias-gerais", "Pendências", AlertCircle)}
               {navLink("/coordenador/estoque", "Estoque", Package)}
               {navLink("/pesquisas", "Pesquisas", ClipboardList)}
-              {navLink("/conferencia-professores/respostas", "Conf. Horários", CalendarCheck)}
-              {navLink("/conferencia-beneficiarios/respostas", `Conf. ${t("beneficiario", "Beneficiário", true)}`, Users)}
             </>
           ) : (
             <>
@@ -529,8 +521,6 @@ export function Sidebar() {
                 {navLink("/supervisoes", "Supervisões", ClipboardCheck)}
                 {navLink("/pendencias-gerais", "Pendências", AlertCircle)}
                 {navLink("/relatorios", "Relatórios", FileBarChart)}
-                {navLink("/conferencia-professores/respostas", "Conf. Horários", CalendarCheck)}
-                {navLink("/conferencia-beneficiarios/respostas", `Conf. ${t("beneficiario", "Beneficiário", true)}`, Users)}
               </SectionGroup>
 
               {/* Pesquisas */}
