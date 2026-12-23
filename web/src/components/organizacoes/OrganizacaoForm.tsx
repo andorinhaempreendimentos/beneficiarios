@@ -1,20 +1,26 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { z } from "zod";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ExternalLink } from "lucide-react";
 import { Badge, Button, Field, FormSection, Input, LinkButton, Select } from "@/components/ui";
-import type { TipoOrganizacao } from "@/lib/types";
+import type { StatusObjeto, TipoOrganizacao } from "@/lib/types";
+import { statusObjetoLabel, statusObjetoTone } from "@/lib/status";
 import { organizacoesApi, type OrganizacaoApi, type ObjetoApi } from "@/lib/api/services";
-import { validarCnpj, validarCep, validarEmail } from "@/lib/mascaras";
+import {
+  mascararCep,
+  mascararCnpj,
+  mascararTelefone,
+  validarCep,
+  validarCnpj,
+  validarEmail,
+} from "@/lib/mascaras";
+import { useToast } from "@/components/providers/ToastProvider";
 
-const organizacaoSchema = z.object({
-  nome: z.string().min(2, "Nome deve ter pelo menos 2 caracteres."),
-  cnpj: z.string().min(1, "CNPJ é obrigatório."),
-});
-
-type FieldErrors = Partial<Record<string, string>>;
+type FieldErrors = Partial<
+  Record<"nome" | "tipo" | "cnpj" | "telefone" | "email" | "cep" | "estado", string>
+>;
 
 interface OrganizacaoFormProps {
   organizacao?: OrganizacaoApi;
@@ -54,10 +60,18 @@ const UFS_BRASIL = [
   { sigla: "TO", nome: "Tocantins" },
 ];
 
+const UF_SIGLAS = new Set(UFS_BRASIL.map((u) => u.sigla));
+
 export function OrganizacaoForm({ organizacao: o, objetos = [], backHref }: OrganizacaoFormProps) {
+  const router = useRouter();
+  const { toast } = useToast();
+
   const [loading, setLoading] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+
+  const [buscandoCep, setBuscandoCep] = useState(false);
+  const [cepAviso, setCepAviso] = useState<string | null>(null);
 
   const objetosVinculados = useMemo(() => {
     if (!o?.id) return [];
@@ -67,85 +81,120 @@ export function OrganizacaoForm({ organizacao: o, objetos = [], backHref }: Orga
     return objetos.filter((ob) => ob.organizacaoId === o.id || ob.id === o.objetoId);
   }, [o, objetos]);
 
-  const [cep, setCep] = useState(o?.cep ?? "");
+  const [cep, setCep] = useState(o?.cep ? mascararCep(o.cep) : "");
   const [endereco, setEndereco] = useState(o?.endereco ?? "");
   const [cidade, setCidade] = useState(o?.cidade ?? "");
-  const [estado, setEstado] = useState(o?.estado ?? "");
+  const [estado, setEstado] = useState((o?.estado ?? "").toUpperCase());
 
   async function handleCepBlur() {
-    if (!cep) return;
-    const { buscarEnderecoPorCep } = await import("@/lib/cep");
-    const res = await buscarEnderecoPorCep(cep);
-    if (res) {
-      if (res.logradouro) setEndereco(res.logradouro);
-      if (res.localidade) setCidade(res.localidade);
-      if (res.uf) setEstado(res.uf);
+    const cepLimpo = cep.replace(/\D/g, "");
+    if (!cepLimpo) {
+      setCepAviso(null);
+      return;
+    }
+    if (cepLimpo.length !== 8) {
+      setCepAviso("Informe os 8 dígitos do CEP para buscar o endereço.");
+      return;
+    }
+
+    setBuscandoCep(true);
+    setCepAviso(null);
+    try {
+      const { buscarEnderecoPorCep } = await import("@/lib/cep");
+      const res = await buscarEnderecoPorCep(cepLimpo);
+      if (res) {
+        if (res.logradouro) setEndereco(res.logradouro);
+        if (res.localidade) setCidade(res.localidade);
+        if (res.uf) setEstado(res.uf.toUpperCase());
+      } else {
+        setCepAviso("CEP não encontrado. Preencha o endereço manualmente.");
+      }
+    } catch {
+      setCepAviso("Não foi possível consultar o CEP no momento. Preencha o endereço manualmente.");
+    } finally {
+      setBuscandoCep(false);
     }
   }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setLoading(true);
     setErro(null);
+    setFieldErrors({});
 
     const formData = new FormData(event.currentTarget);
-    const cnpj = (formData.get("cnpj") as string) || "";
-    const email = (formData.get("email") as string) || "";
-    const cepVal = cep || "";
+    const nome = ((formData.get("nome") as string) || "").trim();
+    const tipo = ((formData.get("tipo") as string) || "").trim();
+    const cnpj = ((formData.get("cnpj") as string) || "").trim();
+    const nomeResponsavel = ((formData.get("nomeResponsavel") as string) || "").trim();
+    const telefone = ((formData.get("telefone") as string) || "").trim();
+    const email = ((formData.get("email") as string) || "").trim();
+    const cepVal = cep.trim();
+    const enderecoVal = endereco.trim();
+    const cidadeVal = cidade.trim();
+    const estadoVal = estado.trim().toUpperCase();
+    const status = ((formData.get("status") as string) || "ativa").trim();
 
-    if (cnpj && !validarCnpj(cnpj)) {
-      setErro("CNPJ inválido. Por favor, verifique o número digitado.");
-      setLoading(false);
-      return;
+    const errs: FieldErrors = {};
+
+    if (nome.length < 2) {
+      errs.nome = "Nome deve ter pelo menos 2 caracteres.";
     }
-
+    if (!tipo || !TIPOS.includes(tipo as TipoOrganizacao)) {
+      errs.tipo = "Selecione o tipo da organização.";
+    }
+    if (!cnpj) {
+      errs.cnpj = "CNPJ é obrigatório.";
+    } else if (!validarCnpj(cnpj)) {
+      errs.cnpj = "CNPJ inválido. Confira os 14 dígitos.";
+    }
+    if (telefone) {
+      const digitosTel = telefone.replace(/\D/g, "");
+      if (digitosTel.length !== 10 && digitosTel.length !== 11) {
+        errs.telefone = "Telefone inválido. Informe DDD + 8 ou 9 dígitos.";
+      }
+    }
     if (email && !validarEmail(email)) {
-      setErro("Formato de e-mail inválido. Exemplo correto: contato@empresa.com");
-      setLoading(false);
-      return;
+      errs.email = "E-mail inválido. Exemplo: contato@org.com.br";
+    }
+    if (cepVal && !validarCep(cepVal)) {
+      errs.cep = "CEP inválido. Deve conter exatamente 8 dígitos.";
+    }
+    if (estadoVal && !UF_SIGLAS.has(estadoVal)) {
+      errs.estado = "Selecione uma UF válida.";
     }
 
-    if (cepVal && !validarCep(cepVal)) {
-      setErro("CEP inválido. Deve conter exatamente 8 dígitos.");
-      setLoading(false);
+    if (Object.keys(errs).length > 0) {
+      setFieldErrors(errs);
+      setErro("Revise os campos destacados antes de salvar.");
       return;
     }
 
     const data = {
-      nome: formData.get("nome") as string,
-      tipo: formData.get("tipo") as string,
-      cnpj: cnpj || null,
-      nomeResponsavel: (formData.get("nomeResponsavel") as string) || null,
-      telefone: (formData.get("telefone") as string) || null,
+      nome,
+      tipo,
+      cnpj,
+      nomeResponsavel: nomeResponsavel || null,
+      telefone: telefone || null,
       email: email || null,
       objetoId: o?.objetoId ?? null,
       cep: cepVal || null,
-      endereco: (formData.get("endereco") as string) || null,
-      cidade: (formData.get("cidade") as string) || null,
-      estado: (formData.get("estado") as string) || null,
-      status: (formData.get("status") as string) || "ativa",
+      endereco: enderecoVal || null,
+      cidade: cidadeVal || null,
+      estado: estadoVal || null,
+      status: status || "ativa",
     };
 
-    const validation = organizacaoSchema.safeParse(data);
-    if (!validation.success) {
-      const errs: FieldErrors = {};
-      for (const issue of validation.error.issues) {
-        const key = issue.path[0] as string;
-        if (!errs[key]) errs[key] = issue.message;
-      }
-      setFieldErrors(errs);
-      setLoading(false);
-      return;
-    }
-    setFieldErrors({});
-
+    setLoading(true);
     try {
       if (o?.id) {
         await organizacoesApi.update(o.id, data);
+        toast.success("Organização atualizada com sucesso!");
       } else {
         await organizacoesApi.create(data);
+        toast.success("Organização cadastrada com sucesso!");
       }
-      window.location.href = backHref;
+      router.push(backHref);
+      router.refresh();
     } catch (err: any) {
       setErro(err.message || "Erro ao salvar organização.");
     } finally {
@@ -154,7 +203,7 @@ export function OrganizacaoForm({ organizacao: o, objetos = [], backHref }: Orga
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col gap-6">
+    <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-6">
       {erro && (
         <div className="rounded-lg bg-red-50 p-4 text-sm text-red-700">
           {erro}
@@ -165,7 +214,7 @@ export function OrganizacaoForm({ organizacao: o, objetos = [], backHref }: Orga
           <Field label="Nome" required error={fieldErrors.nome}>
             <Input name="nome" defaultValue={o?.nome} placeholder="Ex: Instituto Vida Ativa" />
           </Field>
-          <Field label="Tipo" required>
+          <Field label="Tipo" required error={fieldErrors.tipo}>
             <Select name="tipo" defaultValue={o?.tipo ?? ""}>
               <option value="" disabled>Selecione</option>
               {TIPOS.map((t) => (
@@ -173,16 +222,28 @@ export function OrganizacaoForm({ organizacao: o, objetos = [], backHref }: Orga
               ))}
             </Select>
           </Field>
-          <Field label="CNPJ" error={fieldErrors.cnpj}>
-            <Input name="cnpj" mask="cnpj" defaultValue={o?.cnpj} placeholder="00.000.000/0000-00" />
+          <Field label="CNPJ" required error={fieldErrors.cnpj}>
+            <Input
+              name="cnpj"
+              mask="cnpj"
+              maxLength={18}
+              defaultValue={o?.cnpj ? mascararCnpj(o.cnpj) : ""}
+              placeholder="00.000.000/0000-00"
+            />
           </Field>
           <Field label="Nome do responsável">
             <Input name="nomeResponsavel" defaultValue={o?.nomeResponsavel} placeholder="Nome completo" />
           </Field>
-          <Field label="Telefone">
-            <Input name="telefone" mask="telefone" defaultValue={o?.telefone} placeholder="(00) 00000-0000" />
+          <Field label="Telefone" error={fieldErrors.telefone}>
+            <Input
+              name="telefone"
+              mask="telefone"
+              maxLength={15}
+              defaultValue={o?.telefone ? mascararTelefone(o.telefone) : ""}
+              placeholder="(00) 00000-0000"
+            />
           </Field>
-          <Field label="Email">
+          <Field label="Email" error={fieldErrors.email}>
             <Input name="email" type="email" defaultValue={o?.email} placeholder="contato@org.com.br" />
           </Field>
           <Field label="Status da organização">
@@ -202,33 +263,35 @@ export function OrganizacaoForm({ organizacao: o, objetos = [], backHref }: Orga
               Esta organização está vinculada às seguintes parcerias/objetos executados no sistema (vínculo gerenciado pelo cadastro de cada Objeto):
             </p>
             <div className="divide-y divide-zinc-200 dark:divide-zinc-800 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-900/40 p-1">
-              {objetosVinculados.map((ob) => (
-                <div key={ob.id} className="flex items-center justify-between p-3">
-                  <div className="flex flex-col gap-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium text-sm text-zinc-900 dark:text-zinc-100">
-                        {ob.nome}
-                      </span>
-                      <Badge tone={ob.status === "ativo" ? "green" : "zinc"}>
-                        {ob.status === "ativo" ? "Ativo" : ob.status}
-                      </Badge>
+              {objetosVinculados.map((ob) => {
+                const objTone = statusObjetoTone[ob.status as StatusObjeto] ?? "zinc";
+                const objLabel = statusObjetoLabel[ob.status as StatusObjeto] ?? ob.status;
+                return (
+                  <div key={ob.id} className="flex items-center justify-between p-3">
+                    <div className="flex flex-col gap-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-sm text-zinc-900 dark:text-zinc-100">
+                          {ob.nome}
+                        </span>
+                        <Badge tone={objTone}>{objLabel}</Badge>
+                      </div>
+                      {ob.termoDeFomento && (
+                        <span className="text-xs text-zinc-500">
+                          Termo de Fomento / Colaboração: {ob.termoDeFomento}
+                        </span>
+                      )}
                     </div>
-                    {ob.termoDeFomento && (
-                      <span className="text-xs text-zinc-500">
-                        Termo de Fomento / Colaboração: {ob.termoDeFomento}
-                      </span>
-                    )}
+                    <Link
+                      href={`/objetos/${ob.id}`}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 hover:text-sky-700 hover:underline"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Ver Objeto <ExternalLink className="h-3 w-3" />
+                    </Link>
                   </div>
-                  <Link
-                    href={`/objetos/${ob.id}`}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 hover:text-sky-700 hover:underline"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Ver Objeto <ExternalLink className="h-3 w-3" />
-                  </Link>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         ) : (
@@ -245,12 +308,20 @@ export function OrganizacaoForm({ organizacao: o, objetos = [], backHref }: Orga
 
       <FormSection title="Endereço">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field label="CEP">
+          <Field
+            label="CEP"
+            error={fieldErrors.cep}
+            hint={buscandoCep ? "Buscando endereço pelo CEP..." : cepAviso ?? undefined}
+          >
             <Input
               name="cep"
               mask="cep"
+              maxLength={9}
               value={cep}
-              onChange={(e) => setCep(e.target.value)}
+              onChange={(e) => {
+                setCep(e.target.value);
+                if (cepAviso) setCepAviso(null);
+              }}
               onBlur={handleCepBlur}
               placeholder="00000-000"
             />
@@ -271,13 +342,16 @@ export function OrganizacaoForm({ organizacao: o, objetos = [], backHref }: Orga
               placeholder="Cidade"
             />
           </Field>
-          <Field label="Estado (UF)">
+          <Field label="Estado (UF)" error={fieldErrors.estado}>
             <Select
               name="estado"
               value={estado}
               onChange={(e) => setEstado(e.target.value)}
             >
               <option value="">Selecione o estado</option>
+              {estado && !UF_SIGLAS.has(estado) && (
+                <option value={estado}>{estado}</option>
+              )}
               {UFS_BRASIL.map((uf) => (
                 <option key={uf.sigla} value={uf.sigla}>
                   {uf.sigla} - {uf.nome}
@@ -292,7 +366,9 @@ export function OrganizacaoForm({ organizacao: o, objetos = [], backHref }: Orga
         <LinkButton href={backHref} variant="outline">
           Voltar
         </LinkButton>
-        <Button type="submit">{o ? "Salvar" : "Cadastrar Organização"}</Button>
+        <Button type="submit" disabled={loading}>
+          {loading ? "Salvando..." : o ? "Salvar Alterações" : "Cadastrar Organização"}
+        </Button>
       </div>
     </form>
   );

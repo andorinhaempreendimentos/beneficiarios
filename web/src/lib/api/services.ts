@@ -1564,7 +1564,12 @@ export const organizacoesApi = {
   },
   async get(id: string): Promise<OrganizacaoApi> {
     const sb = await getSupabase();
-    const { data, error } = await sb.from('organizacoes').select('*').eq('id', id).single();
+    const { data, error } = await sb
+      .from('organizacoes')
+      .select('*')
+      .eq('id', id)
+      .is('deleted_at', null)
+      .single();
     if (error) throw error;
     const mapped = mapOrganizacao(data);
 
@@ -1635,8 +1640,10 @@ type OrganizacaoUpdateRow = Database['public']['Tables']['organizacoes']['Update
 
 function toOrganizacaoUpdateRow(b: Record<string, unknown>): OrganizacaoUpdateRow {
   const row: OrganizacaoUpdateRow = {};
-  if ('nome' in b && b.nome !== undefined) row.nome = String(b.nome ?? '');
-  if ('tipo' in b && b.tipo !== undefined) row.tipo = String(b.tipo);
+  if ('nome' in b && b.nome !== undefined) row.nome = String(b.nome ?? '').trim();
+  if ('tipo' in b && b.tipo !== undefined && b.tipo !== null && String(b.tipo).trim() !== '') {
+    row.tipo = String(b.tipo).trim();
+  }
   if ('cnpj' in b) row.cnpj = (b.cnpj as string | null) || null;
   if ('nomeResponsavel' in b) row.nome_responsavel = (b.nomeResponsavel as string | null) || null;
   if ('telefone' in b) row.telefone = (b.telefone as string | null) || null;
