@@ -153,7 +153,12 @@ export const concedentesApi = {
 
   async get(id: string): Promise<ConcedenteApi> {
     const sb = await getSupabase();
-    const { data, error } = await sb.from('concedentes').select('*').eq('id', id).single();
+    const { data, error } = await sb
+      .from('concedentes')
+      .select('*')
+      .eq('id', id)
+      .is('deleted_at', null)
+      .single();
     if (error) throw error;
     return mapConcedente(data);
   },
