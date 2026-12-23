@@ -2128,6 +2128,7 @@ export const regioesApi = {
     const { data, error } = await (sb.from('regioes' as any) as any)
       .select('*, objetos(id, nome), nucleos(id, identificacao, deleted_at)')
       .eq('id', id)
+      .is('deleted_at', null)
       .single();
     if (error) throw error;
     const activeNucleos = (data.nucleos ?? []).filter((n: any) => !n.deleted_at);
@@ -2144,11 +2145,31 @@ export const regioesApi = {
     };
   },
 
+  async validarNomeUnico(nome: string, objetoId: string, ignoreId?: string): Promise<void> {
+    const sb = createClient();
+    const nomeNormalizado = nome.trim().toLowerCase();
+    const { data, error } = await (sb.from('regioes' as any) as any)
+      .select('id, nome')
+      .eq('objeto_id', objetoId)
+      .is('deleted_at', null);
+    if (error) throw error;
+
+    const duplicada = (data ?? []).some(
+      (r: any) => r.id !== ignoreId && String(r.nome ?? '').trim().toLowerCase() === nomeNormalizado
+    );
+    if (duplicada) {
+      throw new Error('Já existe uma região com este nome neste projeto.');
+    }
+  },
+
   async create(body: { nome: string; descricao?: string; objetoId: string; nucleoIds?: string[] }): Promise<RegiaoApi> {
     const sb = createClient();
+    const nomeLimpo = body.nome.trim();
+    await this.validarNomeUnico(nomeLimpo, body.objetoId);
+
     const { data, error } = await (sb.from('regioes' as any) as any)
       .insert({
-        nome: body.nome.trim(),
+        nome: nomeLimpo,
         descricao: body.descricao?.trim() || null,
         objeto_id: body.objetoId,
       })
@@ -2160,7 +2181,10 @@ export const regioesApi = {
       const { error: nucErr } = await (sb.from('nucleos' as any) as any)
         .update({ regiao_id: data.id, regiao: data.nome })
         .in('id', body.nucleoIds);
-      if (nucErr) throw nucErr;
+      if (nucErr) {
+        await (sb.from('regioes' as any) as any).delete().eq('id', data.id);
+        throw nucErr;
+      }
     }
 
     return {
@@ -2176,6 +2200,22 @@ export const regioesApi = {
 
   async update(id: string, body: { nome?: string; descricao?: string; objetoId?: string; nucleoIds?: string[] }): Promise<RegiaoApi> {
     const sb = createClient();
+    if (body.nome !== undefined) {
+      let objetoAlvo = body.objetoId;
+      if (!objetoAlvo) {
+        const { data: atual, error: atualErr } = await (sb.from('regioes' as any) as any)
+          .select('objeto_id')
+          .eq('id', id)
+          .is('deleted_at', null)
+          .single();
+        if (atualErr) throw atualErr;
+        objetoAlvo = atual.objeto_id;
+      }
+      if (objetoAlvo) {
+        await this.validarNomeUnico(body.nome, objetoAlvo, id);
+      }
+    }
+
     const updateData: Record<string, any> = { updated_at: new Date().toISOString() };
     if (body.nome !== undefined) updateData.nome = body.nome.trim();
     if (body.descricao !== undefined) updateData.descricao = body.descricao?.trim() || null;
@@ -2184,6 +2224,7 @@ export const regioesApi = {
     const { data, error } = await (sb.from('regioes' as any) as any)
       .update(updateData)
       .eq('id', id)
+      .is('deleted_at', null)
       .select('*, objetos(id, nome)')
       .single();
     if (error) throw error;

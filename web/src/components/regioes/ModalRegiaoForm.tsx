@@ -1,15 +1,17 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
-import { Button, Field, Input, Select, Badge } from "@/components/ui";
+import { useState, useEffect, useMemo, useCallback } from "react";
+import { Button, Field, Input, Select } from "@/components/ui";
 import {
   regioesApi,
   nucleosApi,
   type RegiaoApi,
   type NucleoApi,
 } from "@/lib/api/services";
-import { X, MapPin, Building2, AlertTriangle, Check, Layers } from "lucide-react";
+import { X, MapPin, Building2, AlertTriangle } from "lucide-react";
 import { useToast } from "@/components/providers/ToastProvider";
+
+type FieldErrors = Partial<Record<"objetoId" | "nome", string>>;
 
 interface ModalRegiaoFormProps {
   isOpen: boolean;
@@ -29,7 +31,10 @@ export function ModalRegiaoForm({
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
   const [carregandoNucleos, setCarregandoNucleos] = useState(false);
+  const [erroNucleos, setErroNucleos] = useState<string | null>(null);
+  const [tentativaNucleos, setTentativaNucleos] = useState(0);
   const [erro, setErro] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 
   const [nome, setNome] = useState("");
   const [descricao, setDescricao] = useState("");
@@ -38,51 +43,86 @@ export function ModalRegiaoForm({
   const [nucleosSelecionados, setNucleosSelecionados] = useState<Set<string>>(new Set());
   const [buscaNucleo, setBuscaNucleo] = useState("");
 
-  // Inicializa os dados ao abrir ou trocar a região de edição
+  const regiaoEditId = regiaoParaEditar?.id ?? null;
+
+  // Inicializa os dados apenas ao abrir o modal ou trocar a região em edição
   useEffect(() => {
+    if (!isOpen) return;
+
     if (regiaoParaEditar) {
       setNome(regiaoParaEditar.nome || "");
       setDescricao(regiaoParaEditar.descricao || "");
-      setObjetoId(regiaoParaEditar.objetoId || (objetos[0]?.id ?? ""));
+      setObjetoId(regiaoParaEditar.objetoId || "");
       const iniciais = new Set<string>((regiaoParaEditar.nucleos ?? []).map((n) => n.id));
       setNucleosSelecionados(iniciais);
     } else {
       setNome("");
       setDescricao("");
-      setObjetoId(objetos[0]?.id ?? "");
+      setObjetoId(objetos.length === 1 ? objetos[0].id : (objetos[0]?.id ?? ""));
       setNucleosSelecionados(new Set());
     }
     setBuscaNucleo("");
     setErro(null);
-  }, [regiaoParaEditar, isOpen, objetos]);
+    setErroNucleos(null);
+    setFieldErrors({});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, regiaoEditId]);
+
+  // Se o modal abriu antes de a lista de objetos terminar de carregar em nova criação, preenche apenas o projeto vazio sem apagar o que foi digitado
+  useEffect(() => {
+    if (isOpen && !regiaoParaEditar && !objetoId && objetos.length > 0) {
+      setObjetoId(objetos[0].id);
+    }
+  }, [isOpen, regiaoParaEditar, objetoId, objetos]);
+
+  // Fecha com Esc quando não estiver salvando
+  useEffect(() => {
+    if (!isOpen) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape" && !loading) {
+        onClose();
+      }
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, loading, onClose]);
 
   // Carrega os núcleos pertencentes ao Objeto selecionado
   useEffect(() => {
     if (!isOpen || !objetoId) {
       setNucleosDoObjeto([]);
+      setCarregandoNucleos(false);
+      setErroNucleos(null);
       return;
     }
 
     let ativo = true;
     setCarregandoNucleos(true);
+    setErroNucleos(null);
 
     nucleosApi
-      .list({ objetoId, limit: 100 })
+      .list({ objetoId, limit: 500 })
       .then((res) => {
         if (!ativo) return;
         const lista = res.data ?? [];
         setNucleosDoObjeto(lista);
 
-        // Se estiver editando, garante que os núcleos que já tinham regiao_id desta região venham marcados
-        if (regiaoParaEditar && regiaoParaEditar.id) {
-          const vinculadosDesta = lista
-            .filter((n) => n.regiaoId === regiaoParaEditar.id)
+        // Na edição, usa o estado fresco do banco e preserva eventuais vínculos fora da listagem
+        if (regiaoEditId) {
+          const idsPresentesNaLista = new Set(lista.map((n) => n.id));
+          const idsDaLista = lista
+            .filter((n) => n.regiaoId === regiaoEditId)
             .map((n) => n.id);
-          setNucleosSelecionados(new Set(vinculadosDesta));
+          const idsForaDaLista = (regiaoParaEditar?.nucleos ?? [])
+            .map((n) => n.id)
+            .filter((id) => !idsPresentesNaLista.has(id));
+          setNucleosSelecionados(new Set([...idsDaLista, ...idsForaDaLista]));
         }
       })
-      .catch((err) => {
-        console.error("Erro ao carregar núcleos do objeto:", err);
+      .catch((err: any) => {
+        if (!ativo) return;
+        setNucleosDoObjeto([]);
+        setErroNucleos(err?.message || "Não foi possível carregar os núcleos deste projeto.");
       })
       .finally(() => {
         if (ativo) setCarregandoNucleos(false);
@@ -91,7 +131,19 @@ export function ModalRegiaoForm({
     return () => {
       ativo = false;
     };
-  }, [objetoId, isOpen, regiaoParaEditar]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [objetoId, isOpen, regiaoEditId, tentativaNucleos]);
+
+  const handleRecarregarNucleos = useCallback(() => {
+    setTentativaNucleos((n) => n + 1);
+  }, []);
+
+  function handleObjetoChange(novoObjetoId: string) {
+    setObjetoId(novoObjetoId);
+    setNucleosSelecionados(new Set());
+    setBuscaNucleo("");
+    setFieldErrors((prev) => ({ ...prev, objetoId: undefined }));
+  }
 
   function handleToggleNucleo(id: string) {
     setNucleosSelecionados((prev) => {
@@ -128,21 +180,40 @@ export function ModalRegiaoForm({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!nome.trim()) {
-      setErro("O nome da região é obrigatório.");
+    setErro(null);
+    setFieldErrors({});
+
+    const nomeLimpo = nome.trim();
+    const errs: FieldErrors = {};
+
+    if (!objetoId) {
+      errs.objetoId = "Selecione um projeto para a região.";
+    }
+    if (nomeLimpo.length < 2) {
+      errs.nome = "Informe o nome da região (mínimo 2 caracteres).";
+    }
+
+    if (Object.keys(errs).length > 0) {
+      setFieldErrors(errs);
+      setErro("Revise os campos destacados antes de salvar.");
       return;
     }
-    if (!objetoId) {
-      setErro("Selecione um objeto de fomento para a região.");
+
+    if (carregandoNucleos) {
+      setErro("Aguarde o carregamento dos núcleos antes de salvar.");
+      return;
+    }
+
+    if (erroNucleos) {
+      setErro("Recarregue a lista de núcleos antes de salvar para não perder os vínculos existentes.");
       return;
     }
 
     setLoading(true);
-    setErro(null);
 
     try {
       const payload = {
-        nome: nome.trim(),
+        nome: nomeLimpo,
         descricao: descricao.trim() || undefined,
         objetoId,
         nucleoIds: Array.from(nucleosSelecionados),
@@ -159,7 +230,6 @@ export function ModalRegiaoForm({
       onSuccess();
       onClose();
     } catch (err: any) {
-      console.error("Erro ao salvar região:", err);
       setErro(err?.message || "Erro ao salvar região. Verifique suas permissões.");
     } finally {
       setLoading(false);
@@ -168,8 +238,18 @@ export function ModalRegiaoForm({
 
   if (!isOpen) return null;
 
+  const objetoEditForaDaLista =
+    regiaoParaEditar?.objetoId && !objetos.some((obj) => obj.id === regiaoParaEditar.objetoId);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs animate-in fade-in duration-200">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs animate-in fade-in duration-200"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !loading) {
+          onClose();
+        }
+      }}
+    >
       <div className="relative w-full max-w-2xl max-h-[90vh] flex flex-col rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-2xl">
         {/* Cabeçalho */}
         <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 px-6 py-4">
@@ -189,14 +269,16 @@ export function ModalRegiaoForm({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+            disabled={loading}
+            aria-label="Fechar"
+            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Corpo com scroll */}
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
+        <form onSubmit={handleSubmit} noValidate className="flex-1 overflow-y-auto p-6 space-y-5">
           {erro && (
             <div className="rounded-lg bg-rose-50 border border-rose-200 p-3 text-sm text-rose-700 dark:bg-rose-950/40 dark:border-rose-900/60 dark:text-rose-300">
               {erro}
@@ -204,12 +286,18 @@ export function ModalRegiaoForm({
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <Field label="Projeto / Objeto" required>
+            <Field label="Projeto / Objeto" required error={fieldErrors.objetoId}>
               <Select
                 value={objetoId}
-                onChange={(e) => setObjetoId(e.target.value)}
+                onChange={(e) => handleObjetoChange(e.target.value)}
                 disabled={loading || Boolean(regiaoParaEditar)}
               >
+                <option value="">Selecione um projeto...</option>
+                {objetoEditForaDaLista && (
+                  <option value={regiaoParaEditar!.objetoId}>
+                    {regiaoParaEditar!.objeto?.nome || "Projeto vinculado"}
+                  </option>
+                )}
                 {objetos.map((obj) => (
                   <option key={obj.id} value={obj.id}>
                     {obj.nome}
@@ -218,11 +306,14 @@ export function ModalRegiaoForm({
               </Select>
             </Field>
 
-            <Field label="Nome da Região" required>
+            <Field label="Nome da Região" required error={fieldErrors.nome}>
               <Input
                 placeholder="Ex: Região Norte, Polo Litoral..."
                 value={nome}
-                onChange={(e) => setNome(e.target.value)}
+                onChange={(e) => {
+                  setNome(e.target.value);
+                  if (fieldErrors.nome) setFieldErrors((prev) => ({ ...prev, nome: undefined }));
+                }}
                 disabled={loading}
               />
             </Field>
@@ -246,7 +337,7 @@ export function ModalRegiaoForm({
                   Núcleos Pertencentes à Região ({nucleosSelecionados.size} selecionados)
                 </h3>
                 <p className="text-xs text-zinc-500">
-                  Marque os núcleos que devem fazer parte desta região. Cardinalidade 1:N garantida.
+                  Marque os núcleos desta região. Cada núcleo pode pertencer a apenas uma região por vez.
                 </p>
               </div>
 
@@ -262,7 +353,7 @@ export function ModalRegiaoForm({
               )}
             </div>
 
-            {/* Aviso de transferência de cardinalidade */}
+            {/* Aviso de transferência */}
             {nucleosTransferidos.length > 0 && (
               <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-xs text-amber-800 dark:bg-amber-950/40 dark:border-amber-900/60 dark:text-amber-200 flex items-start gap-2">
                 <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
@@ -279,9 +370,20 @@ export function ModalRegiaoForm({
 
             {/* Lista de seleção */}
             <div className="max-h-56 overflow-y-auto space-y-1.5 border border-zinc-200 dark:border-zinc-800 rounded-lg p-2 bg-white dark:bg-zinc-900">
-              {carregandoNucleos ? (
+              {!objetoId ? (
+                <div className="py-8 text-center text-xs text-zinc-500">
+                  Selecione um projeto acima para listar os núcleos disponíveis.
+                </div>
+              ) : carregandoNucleos ? (
                 <div className="py-8 text-center text-xs text-zinc-500">
                   Carregando núcleos do projeto...
+                </div>
+              ) : erroNucleos ? (
+                <div className="py-6 px-3 text-center space-y-2">
+                  <p className="text-xs font-medium text-rose-600">{erroNucleos}</p>
+                  <Button type="button" variant="outline" size="sm" onClick={handleRecarregarNucleos}>
+                    Tentar novamente
+                  </Button>
                 </div>
               ) : nucleosFiltrados.length === 0 ? (
                 <div className="py-8 text-center text-xs text-zinc-500">
@@ -349,7 +451,7 @@ export function ModalRegiaoForm({
             <Button type="button" variant="outline" onClick={onClose} disabled={loading}>
               Cancelar
             </Button>
-            <Button type="submit" disabled={loading}>
+            <Button type="submit" disabled={loading || carregandoNucleos || Boolean(erroNucleos)}>
               {loading ? "Salvando..." : regiaoParaEditar ? "Salvar Alterações" : "Criar Região"}
             </Button>
           </div>
