@@ -4,36 +4,7 @@ import { Badge, Card, CardBody, CardHeader, LinkButton, PageHeader } from "@/com
 import { usuariosApi, perfisApi } from "@/lib/api/services";
 import { statusUsuarioTone } from "@/lib/status";
 import { formatarData } from "@/lib/utils";
-
-const MODULO_LABEL: Record<string, string> = {
-  objetos: "Objetos",
-  organizacoes: "Organizações",
-  concedentes: "Concedentes",
-  regioes: "Regiões",
-  nucleos: "Núcleos",
-  grupos: "Turmas / Grupos",
-  turmas: "Turmas",
-  faixas_etarias: "Faixas Etárias",
-  inscricoes: "Inscrições",
-  atividades: "Atividades",
-  aulas: "Aulas / Sessões",
-  beneficiarios: "Beneficiários",
-  funcionarios: "Funcionários",
-  coordenadores: "Coordenadores",
-  equipamentos: "Equipamentos",
-  estoque: "Estoque",
-  supervisoes: "Supervisões",
-  pendencias_gerais: "Pendências",
-  relatorios: "Relatórios",
-  pesquisas: "Pesquisas",
-  configuracoes: "Configurações",
-  usuarios: "Usuários",
-  perfis: "Perfis de Acesso",
-};
-
-const ACAO_LABEL: Record<string, string> = {
-  visualizar: "Ver", criar: "Criar", editar: "Editar", excluir: "Excluir",
-};
+import { ACAO_LABEL, labelModulo } from "@/components/usuarios/modulos";
 
 interface Props { params: Promise<{ id: string }> }
 
@@ -110,7 +81,7 @@ export default async function UsuarioDetailPage({ params }: Props) {
                   <tbody>
                     {perfil.permissoes.map((perm) => (
                       <tr key={perm.modulo} className="border-b border-zinc-50 last:border-0">
-                        <td className="py-2 pr-4 text-zinc-600">{MODULO_LABEL[perm.modulo] ?? perm.modulo}</td>
+                        <td className="py-2 pr-4 text-zinc-600">{labelModulo(perm.modulo)}</td>
                         <td className="py-2">
                           {perm.acoes.length === 0 ? (
                             <span className="text-xs text-zinc-300">Sem acesso</span>

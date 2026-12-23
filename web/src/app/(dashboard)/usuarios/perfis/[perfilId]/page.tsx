@@ -1,18 +1,9 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Badge, Card, CardBody, CardHeader, LinkButton, PageHeader } from "@/components/ui";
 import { perfisApi, usuariosApi } from "@/lib/api/services";
 import { formatarData } from "@/lib/utils";
-
-const MODULO_LABEL: Record<string, string> = {
-  objetos: "Objetos", organizacoes: "Organizações", nucleos: "Núcleos",
-  turmas: "Turmas", inscricoes: "Inscrições", atividades: "Atividades",
-  beneficiarios: "Beneficiários", funcionarios: "Pessoal", equipamentos: "Equipamentos",
-  relatorios: "Relatórios", configuracoes: "Configurações", usuarios: "Usuários",
-};
-
-const ACAO_LABEL: Record<string, string> = {
-  visualizar: "Ver", criar: "Criar", editar: "Editar", excluir: "Excluir",
-};
+import { ACAO_LABEL, labelModulo } from "@/components/usuarios/modulos";
 
 interface Props { params: Promise<{ perfilId: string }> }
 
@@ -21,8 +12,8 @@ export default async function PerfilDetailPage({ params }: Props) {
   const perfil = await perfisApi.get(perfilId).catch(() => null);
   if (!perfil) notFound();
 
-  const usuariosRes = await usuariosApi.list({ limit: 100 }).catch(() => ({ data: [] }));
-  const usuariosDoPerfil = usuariosRes.data.filter((u) => u.perfilId === perfilId);
+  const usuariosRes = await usuariosApi.list({ perfilId, limit: 200 }).catch(() => ({ data: [] }));
+  const usuariosDoPerfil = usuariosRes.data;
 
   return (
     <div className="flex flex-col gap-6">
@@ -52,7 +43,7 @@ export default async function PerfilDetailPage({ params }: Props) {
                 <tbody>
                   {perfil.permissoes.map((perm, idx) => (
                     <tr key={perm.modulo} className={idx % 2 === 0 ? "bg-white" : "bg-zinc-50/50"}>
-                      <td className="px-4 py-2.5 font-medium text-zinc-700">{MODULO_LABEL[perm.modulo] ?? perm.modulo}</td>
+                      <td className="px-4 py-2.5 font-medium text-zinc-700">{labelModulo(perm.modulo)}</td>
                       <td className="px-4 py-2.5">
                         {perm.acoes.length === 0 ? (
                           <span className="text-xs text-zinc-300">Sem acesso</span>
@@ -85,7 +76,7 @@ export default async function PerfilDetailPage({ params }: Props) {
                 {usuariosDoPerfil.map((u) => (
                   <li key={u.id} className="flex items-center justify-between text-sm">
                     <span className="text-zinc-700">{u.nomeCompleto}</span>
-                    <a href={`/usuarios/${u.id}`} className="text-xs text-sky-600 hover:underline">Ver</a>
+                    <Link href={`/usuarios/${u.id}`} className="text-xs text-sky-600 hover:underline">Ver</Link>
                   </li>
                 ))}
               </ul>
