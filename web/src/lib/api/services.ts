@@ -1246,7 +1246,12 @@ export const objetosApi = {
   },
   async get(id: string): Promise<ObjetoApi> {
     const sb = await getSupabase();
-    const { data, error } = await sb.from('objetos').select('*, concedentes(*), organizacoes:objetos_organizacao_id_fkey(*), objeto_cargos_previstos(*), objeto_metas(*)').eq('id', id).single();
+    const { data, error } = await sb
+      .from('objetos')
+      .select('*, concedentes(*), organizacoes:objetos_organizacao_id_fkey(*), objeto_cargos_previstos(*), objeto_metas(*)')
+      .eq('id', id)
+      .is('deleted_at', null)
+      .single();
     if (error) throw error;
     return mapObjeto(data);
   },
@@ -1282,34 +1287,83 @@ export const objetosApi = {
   },
   async syncCargos(objetoId: string, cargos: Partial<ObjetoCargoPrevistoApi>[]): Promise<void> {
     const sb = createClient();
-    await sb.from('objeto_cargos_previstos').delete().eq('objeto_id', objetoId);
+    const { data: existentes, error: fetchError } = await sb
+      .from('objeto_cargos_previstos')
+      .select('id')
+      .eq('objeto_id', objetoId);
+    if (fetchError) throw fetchError;
+    const oldIds = (existentes ?? []).map((r) => r.id);
+
+    let insertedIds: string[] = [];
     if (cargos.length > 0) {
       const inserts = cargos.map((c) => ({
         objeto_id: objetoId,
-        cargo_nome: String(c.cargoNome ?? ''),
+        cargo_nome: String(c.cargoNome ?? '').trim(),
         funcao_id: c.funcaoId || null,
         quantidade_prevista: Number(c.quantidadePrevista ?? 1),
         remuneracao_mensal: c.remuneracaoMensal !== undefined ? Number(c.remuneracaoMensal) : null,
         carga_horaria_semanal: c.cargaHorariaSemanal ?? null,
       }));
-      const { error } = await sb.from('objeto_cargos_previstos').insert(inserts);
-      if (error) throw error;
+      const { data: inserted, error: insertError } = await sb
+        .from('objeto_cargos_previstos')
+        .insert(inserts)
+        .select('id');
+      if (insertError) throw insertError;
+      insertedIds = (inserted ?? []).map((r) => r.id);
+    }
+
+    if (oldIds.length > 0) {
+      const { error: deleteError } = await sb
+        .from('objeto_cargos_previstos')
+        .delete()
+        .in('id', oldIds);
+      if (deleteError) {
+        if (insertedIds.length > 0) {
+          await sb.from('objeto_cargos_previstos').delete().in('id', insertedIds);
+        }
+        throw deleteError;
+      }
     }
   },
   async syncMetas(objetoId: string, metas: Partial<ObjetoMetaApi>[]): Promise<void> {
     const sb = createClient();
-    await sb.from('objeto_metas').delete().eq('objeto_id', objetoId);
+    const { data: existentes, error: fetchError } = await sb
+      .from('objeto_metas')
+      .select('id')
+      .eq('objeto_id', objetoId);
+    if (fetchError) throw fetchError;
+    const oldIds = (existentes ?? []).map((r) => r.id);
+
+    let insertedIds: string[] = [];
     if (metas.length > 0) {
       const inserts = metas.map((m) => ({
         objeto_id: objetoId,
         entidade_id: String(m.entidadeId ?? 'outros'),
-        titulo: String(m.titulo ?? ''),
+        titulo: String(m.titulo ?? '').trim(),
         unidade: String(m.unidade ?? 'Quantidade (Unidades)'),
         valor_esperado: Number(m.valorEsperado ?? 0),
       }));
-      const { error } = await sb.from('objeto_metas').insert(inserts);
-      if (error) throw error;
+      const { data: inserted, error: insertError } = await sb
+        .from('objeto_metas')
+        .insert(inserts)
+        .select('id');
+      if (insertError) throw insertError;
+      insertedIds = (inserted ?? []).map((r) => r.id);
     }
+
+    if (oldIds.length > 0) {
+      const { error: deleteError } = await sb
+        .from('objeto_metas')
+        .delete()
+        .in('id', oldIds);
+      if (deleteError) {
+        if (insertedIds.length > 0) {
+          await sb.from('objeto_metas').delete().in('id', insertedIds);
+        }
+        throw deleteError;
+      }
+    }
+
     // Sincroniza ponte de compatibilidade com colunas legadas da tabela objetos
     const legacyUpdates: Database['public']['Tables']['objetos']['Update'] = {};
     for (const m of metas) {
@@ -1323,7 +1377,8 @@ export const objetosApi = {
       if (m.entidadeId === 'reunioes') legacyUpdates.meta_reunioes_ano = v;
     }
     if (Object.keys(legacyUpdates).length > 0) {
-      await sb.from('objetos').update(legacyUpdates).eq('id', objetoId);
+      const { error: legacyError } = await sb.from('objetos').update(legacyUpdates).eq('id', objetoId);
+      if (legacyError) throw legacyError;
     }
   },
   async remove(id: string): Promise<void> {

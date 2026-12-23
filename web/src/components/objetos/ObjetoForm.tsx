@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import { Button, Field, FormSection, Input, LinkButton, Select } from "@/components/ui";
 import type { TipoDuracao } from "@/lib/types";
 import { z } from "zod";
@@ -55,8 +56,10 @@ interface ObjetoFormProps {
 }
 
 export function ObjetoForm({ objeto: o, backHref }: ObjetoFormProps) {
+  const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
+  const [erroCatalogos, setErroCatalogos] = useState<string | null>(null);
   const [tipoDuracao, setTipoDuracao] = useState<TipoDuracao>((o?.tipoDuracao as TipoDuracao) ?? "periodo");
   const [concedentes, setConcedentes] = useState<ConcedenteApi[]>([]);
   const [concedenteId, setConcedenteId] = useState<string>(o?.concedenteId ?? "");
@@ -65,7 +68,7 @@ export function ObjetoForm({ objeto: o, backHref }: ObjetoFormProps) {
   const [modalidadeParceria, setModalidadeParceria] = useState<string>(o?.modalidadeParceria ?? "termo_colaboracao");
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 
-  // Quadro dinâmico de metas pactuadas
+  // Quadro dinâmico de metas pactuadas (sem valores fictícios pré-preenchidos)
   const [metas, setMetas] = useState<Partial<ObjetoMetaApi>[]>(() => {
     if (o?.metas && o.metas.length > 0) {
       return o.metas;
@@ -79,53 +82,47 @@ export function ObjetoForm({ objeto: o, backHref }: ObjetoFormProps) {
       if (o.metaVulnerabilidadeMinima) arr.push({ entidadeId: "vulnerabilidade", titulo: "Inclusão Social e Vulnerabilidade", unidade: "Porcentagem (%)", valorEsperado: o.metaVulnerabilidadeMinima });
       if (o.metaEventosAno) arr.push({ entidadeId: "eventos", titulo: "Eventos Esportivos e Festivais Comunitários", unidade: "Quantidade (Unidades)", valorEsperado: o.metaEventosAno });
       if (o.metaReunioesAno) arr.push({ entidadeId: "reunioes", titulo: "Reuniões com Famílias e Responsáveis", unidade: "Encontros / Reuniões", valorEsperado: o.metaReunioesAno });
-      if (arr.length > 0) return arr;
+      return arr;
     }
-    return [
-      { entidadeId: "participantes", titulo: "Beneficiários Atendidos / Matriculados", unidade: "Pessoas / Atendidos", valorEsperado: 2000 },
-      { entidadeId: "locais", titulo: "Locais / Núcleos em Funcionamento", unidade: "Quantidade (Unidades)", valorEsperado: 20 },
-      { entidadeId: "sessoes", titulo: "Sessões / Aulas e Atividades Realizadas", unidade: "Quantidade (Unidades)", valorEsperado: 1920 },
-      { entidadeId: "frequencia", titulo: "Frequência Média de Participação", unidade: "Porcentagem (%)", valorEsperado: 75 },
-      { entidadeId: "vulnerabilidade", titulo: "Inclusão Social e Vulnerabilidade", unidade: "Porcentagem (%)", valorEsperado: 70 },
-      { entidadeId: "eventos", titulo: "Eventos Esportivos e Festivais Comunitários", unidade: "Quantidade (Unidades)", valorEsperado: 4 },
-      { entidadeId: "reunioes", titulo: "Reuniões com Famílias e Responsáveis", unidade: "Encontros / Reuniões", valorEsperado: 40 },
-    ];
+    return [];
   });
 
-  // Quadro dinâmico de cargos previstos
+  // Quadro dinâmico de cargos previstos (sem valores fictícios pré-preenchidos)
   const [cargos, setCargos] = useState<Partial<ObjetoCargoPrevistoApi>[]>(
-    o?.cargosPrevistos && o.cargosPrevistos.length > 0
-      ? o.cargosPrevistos
-      : [
-          { cargoNome: "Coordenador Geral", quantidadePrevista: 1, remuneracaoMensal: 5000, cargaHorariaSemanal: "40h/sem" },
-          { cargoNome: "Coordenador de Logística", quantidadePrevista: 2, remuneracaoMensal: 4000, cargaHorariaSemanal: "40h/sem" },
-          { cargoNome: "Supervisor de Campo", quantidadePrevista: 2, remuneracaoMensal: 5000, cargaHorariaSemanal: "40h/sem" },
-          { cargoNome: "Instrutor Esportivo", quantidadePrevista: 20, remuneracaoMensal: 3500, cargaHorariaSemanal: "20h/sem" },
-          { cargoNome: "Auxiliar Administrativo", quantidadePrevista: 2, remuneracaoMensal: 2500, cargaHorariaSemanal: "40h/sem" },
-        ]
+    o?.cargosPrevistos && o.cargosPrevistos.length > 0 ? o.cargosPrevistos : []
   );
   const [funcoes, setFuncoes] = useState<FuncaoApi[]>([]);
 
-  useEffect(() => {
-    concedentesApi.list({ limit: 100 }).then((res) => {
-      setConcedentes(res.data);
-      if (!concedenteId && res.data.length > 0 && !o?.id) {
-        setConcedenteId(res.data[0].id);
-      }
-    });
-    organizacoesApi.list({ limit: 100 }).then((res) => {
-      setOrganizacoes(res.data);
-      if (!organizacaoId && res.data.length > 0 && !o?.id) {
-        setOrganizacaoId(res.data[0].id);
-      }
-    });
-    funcoesApi.list().then((res) => {
-      setFuncoes(res);
-      // Auto-associa funcaoId para cargos que não tiverem funcaoId
+  const carregarCatalogos = useCallback(async () => {
+    setErroCatalogos(null);
+    const [resConc, resOrgs, resFunc] = await Promise.allSettled([
+      concedentesApi.list({ limit: 100 }),
+      organizacoesApi.list({ limit: 100 }),
+      funcoesApi.list(),
+    ]);
+
+    const falhas: string[] = [];
+
+    if (resConc.status === "fulfilled") {
+      setConcedentes(resConc.value.data);
+    } else {
+      falhas.push("órgãos concedentes");
+    }
+
+    if (resOrgs.status === "fulfilled") {
+      setOrganizacoes(resOrgs.value.data);
+    } else {
+      falhas.push("organizações");
+    }
+
+    if (resFunc.status === "fulfilled") {
+      const listaFuncoes = resFunc.value;
+      setFuncoes(listaFuncoes);
+      // Auto-associa funcaoId apenas para cargos já carregados do banco sem funcaoId
       setCargos((prev) =>
         prev.map((c) => {
-          if (c.funcaoId) return c;
-          const match = res.find(
+          if (c.funcaoId || !c.cargoNome) return c;
+          const match = listaFuncoes.find(
             (f) =>
               f.nome.toLowerCase() === c.cargoNome?.toLowerCase() ||
               (c.cargoNome?.toLowerCase().includes("instrutor") && f.nome.toLowerCase().includes("instrutor")) ||
@@ -134,8 +131,18 @@ export function ObjetoForm({ objeto: o, backHref }: ObjetoFormProps) {
           return match ? { ...c, funcaoId: match.id, cargoNome: c.cargoNome || match.nome } : c;
         })
       );
-    });
-  }, [o?.id]);
+    } else {
+      falhas.push("funções de RH");
+    }
+
+    if (falhas.length > 0) {
+      setErroCatalogos(`Não foi possível carregar: ${falhas.join(", ")}. Tente novamente.`);
+    }
+  }, []);
+
+  useEffect(() => {
+    carregarCatalogos();
+  }, [carregarCatalogos]);
 
   function handleAddMeta() {
     setMetas((prev) => [
@@ -162,9 +169,6 @@ export function ObjetoForm({ objeto: o, backHref }: ObjetoFormProps) {
         if (catalogo) {
           copy[index].titulo = catalogo.defaultTitulo;
           copy[index].unidade = catalogo.defaultUnidade;
-          if (copy[index].valorEsperado === 0 || copy[index].valorEsperado === undefined) {
-            copy[index].valorEsperado = catalogo.defaultValor;
-          }
         }
       }
       return copy;
@@ -172,15 +176,14 @@ export function ObjetoForm({ objeto: o, backHref }: ObjetoFormProps) {
   }
 
   function handleAddCargo() {
-    const firstFuncao = funcoes[0];
     setCargos((prev) => [
       ...prev,
       {
-        funcaoId: firstFuncao?.id,
-        cargoNome: firstFuncao?.nome ?? "",
+        funcaoId: undefined,
+        cargoNome: "",
         quantidadePrevista: 1,
         remuneracaoMensal: 0,
-        cargaHorariaSemanal: "20h/sem",
+        cargaHorariaSemanal: "",
       },
     ]);
   }
@@ -210,8 +213,94 @@ export function ObjetoForm({ objeto: o, backHref }: ObjetoFormProps) {
     setFieldErrors({});
 
     const formData = new FormData(event.currentTarget);
+    const dataEvento = tipoDuracao === "pontual" ? ((formData.get("dataEvento") as string) || null) : null;
+    const dataInicio = tipoDuracao === "periodo" ? ((formData.get("dataInicio") as string) || null) : null;
+    const dataTermino = tipoDuracao === "periodo" ? ((formData.get("dataTermino") as string) || null) : null;
+    const nome = ((formData.get("nome") as string) || "").trim();
+
+    const errors: FieldErrors = {};
+    const parsed = objetoSchema.safeParse({ nome });
+    if (!parsed.success) {
+      parsed.error.issues.forEach((err) => {
+        if (err.path[0]) {
+          errors[err.path[0].toString()] = err.message;
+        }
+      });
+    }
+
+    if (tipoDuracao === "pontual" && !dataEvento) {
+      errors.dataEvento = "Informe a data do evento.";
+    }
+    if (tipoDuracao === "periodo") {
+      if (!dataInicio) errors.dataInicio = "Informe a data de início da vigência.";
+      if (!dataTermino) errors.dataTermino = "Informe a data de término da vigência.";
+      if (dataInicio && dataTermino && dataTermino < dataInicio) {
+        errors.dataTermino = "A data de término não pode ser anterior à data de início.";
+      }
+    }
+
+    const errosLinhas: string[] = [];
+    metas.forEach((m, i) => {
+      const titulo = (m.titulo ?? "").trim();
+      const valor = Number(m.valorEsperado);
+      if (!titulo) {
+        errosLinhas.push(`Meta ${i + 1}: preencha a descrição da meta.`);
+      }
+      if (!Number.isFinite(valor) || valor < 0) {
+        errosLinhas.push(`Meta ${i + 1}: informe um valor esperado válido e não negativo.`);
+      } else if (m.unidade === "Porcentagem (%)" && valor > 100) {
+        errosLinhas.push(`Meta ${i + 1}: metas em porcentagem não podem ultrapassar 100%.`);
+      }
+    });
+
+    cargos.forEach((c, i) => {
+      const temFuncaoOuNome = Boolean(c.funcaoId) || Boolean((c.cargoNome ?? "").trim());
+      if (!temFuncaoOuNome) {
+        errosLinhas.push(`Cargo ${i + 1}: selecione uma função.`);
+      }
+      const qtd = Number(c.quantidadePrevista);
+      if (!Number.isInteger(qtd) || qtd < 1) {
+        errosLinhas.push(`Cargo ${i + 1}: a quantidade de vagas deve ser um número inteiro maior ou igual a 1.`);
+      }
+      const rem = c.remuneracaoMensal === undefined || c.remuneracaoMensal === null ? 0 : Number(c.remuneracaoMensal);
+      if (!Number.isFinite(rem) || rem < 0) {
+        errosLinhas.push(`Cargo ${i + 1}: a remuneração não pode ser negativa.`);
+      }
+      if (c.cargaHorariaSemanal && c.cargaHorariaSemanal.trim() !== "") {
+        const ch = parseInt(String(c.cargaHorariaSemanal).replace(/\D/g, ""), 10);
+        if (!Number.isFinite(ch) || ch < 1 || ch > 60) {
+          errosLinhas.push(`Cargo ${i + 1}: a carga horária semanal deve ficar entre 1h e 60h.`);
+        }
+      }
+    });
+
+    if (Object.keys(errors).length > 0 || errosLinhas.length > 0) {
+      setFieldErrors(errors);
+      setErro(
+        errosLinhas.length > 0
+          ? errosLinhas.join(" ")
+          : "Revise os campos obrigatórios destacados antes de salvar."
+      );
+      setLoading(false);
+      return;
+    }
+
+    const metasValidas = metas.map((m) => ({
+      ...m,
+      titulo: (m.titulo ?? "").trim(),
+      valorEsperado: Number(m.valorEsperado ?? 0),
+    }));
+
+    const cargosValidos = cargos.map((c) => ({
+      ...c,
+      cargoNome: (c.cargoNome ?? "").trim(),
+      funcaoId: c.funcaoId || undefined,
+      quantidadePrevista: Number(c.quantidadePrevista ?? 1),
+      remuneracaoMensal: Number(c.remuneracaoMensal ?? 0),
+    }));
+
     const data = {
-      nome: formData.get("nome") as string,
+      nome,
       termoDeFomento: (formData.get("termoDeFomento") as string) || null,
       codigoObjeto: (formData.get("codigoObjeto") as string) || null,
       codigoPrograma: (formData.get("codigoPrograma") as string) || null,
@@ -225,46 +314,25 @@ export function ObjetoForm({ objeto: o, backHref }: ObjetoFormProps) {
       contaBancariaBanco: (formData.get("contaBancariaBanco") as string) || null,
       contaBancariaAgencia: (formData.get("contaBancariaAgencia") as string) || null,
       contaBancariaConta: (formData.get("contaBancariaConta") as string) || null,
-      metas: metas.filter((m) => (m.titulo && m.titulo.trim() !== "") || (m.valorEsperado !== undefined && m.valorEsperado > 0)),
-      metaBeneficiarios: Number(metas.find((m) => m.entidadeId === "participantes")?.valorEsperado ?? 0),
-      metaNucleos: Number(metas.find((m) => m.entidadeId === "locais")?.valorEsperado ?? 0),
-      metaAulasAno: Number(metas.find((m) => m.entidadeId === "sessoes")?.valorEsperado ?? 0),
-      metaFrequenciaMinima: Number(metas.find((m) => m.entidadeId === "frequencia")?.valorEsperado ?? 75),
-      metaVulnerabilidadeMinima: Number(metas.find((m) => m.entidadeId === "vulnerabilidade")?.valorEsperado ?? 70),
-      metaEventosAno: Number(metas.find((m) => m.entidadeId === "eventos")?.valorEsperado ?? 0),
-      metaReunioesAno: Number(metas.find((m) => m.entidadeId === "reunioes")?.valorEsperado ?? 0),
+      metas: metasValidas,
+      metaBeneficiarios: Number(metasValidas.find((m) => m.entidadeId === "participantes")?.valorEsperado ?? 0),
+      metaNucleos: Number(metasValidas.find((m) => m.entidadeId === "locais")?.valorEsperado ?? 0),
+      metaAulasAno: Number(metasValidas.find((m) => m.entidadeId === "sessoes")?.valorEsperado ?? 0),
+      metaFrequenciaMinima: Number(metasValidas.find((m) => m.entidadeId === "frequencia")?.valorEsperado ?? 75),
+      metaVulnerabilidadeMinima: Number(metasValidas.find((m) => m.entidadeId === "vulnerabilidade")?.valorEsperado ?? 70),
+      metaEventosAno: Number(metasValidas.find((m) => m.entidadeId === "eventos")?.valorEsperado ?? 0),
+      metaReunioesAno: Number(metasValidas.find((m) => m.entidadeId === "reunioes")?.valorEsperado ?? 0),
       tipoDuracao,
-      dataEvento: tipoDuracao === "pontual" ? ((formData.get("dataEvento") as string) || null) : null,
-      dataInicio: tipoDuracao === "periodo" ? ((formData.get("dataInicio") as string) || null) : null,
-      dataTermino: tipoDuracao === "periodo" ? ((formData.get("dataTermino") as string) || null) : null,
+      dataEvento,
+      dataInicio,
+      dataTermino,
       status: (formData.get("status") as string) || "ativo",
-      cargosPrevistos: cargos
-        .filter((c) => (c.cargoNome && c.cargoNome.trim() !== "") || c.funcaoId)
-        .map((c) => ({
-          ...c,
-          funcaoId: c.funcaoId || undefined,
-        })),
+      cargosPrevistos: cargosValidos,
       termoGrupo: (formData.get("termoGrupo") as string)?.trim() || "Grupo",
       termoSessao: (formData.get("termoSessao") as string)?.trim() || "Sessão",
       termoResponsavel: (formData.get("termoResponsavel") as string)?.trim() || "Professor",
       termoParticipante: (formData.get("termoParticipante") as string)?.trim() || "Beneficiário",
     };
-
-    const parsed = objetoSchema.safeParse({
-      nome: data.nome,
-    });
-
-    if (!parsed.success) {
-      const errors: FieldErrors = {};
-      parsed.error.issues.forEach((err) => {
-        if (err.path[0]) {
-          errors[err.path[0].toString()] = err.message;
-        }
-      });
-      setFieldErrors(errors);
-      setLoading(false);
-      return;
-    }
 
     try {
       if (o?.id) {
@@ -272,7 +340,8 @@ export function ObjetoForm({ objeto: o, backHref }: ObjetoFormProps) {
       } else {
         await objetosApi.create(data);
       }
-      window.location.href = backHref;
+      router.push(backHref);
+      router.refresh();
     } catch (err: any) {
       setErro(err.message || "Erro ao salvar objeto.");
     } finally {
@@ -281,10 +350,18 @@ export function ObjetoForm({ objeto: o, backHref }: ObjetoFormProps) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col gap-6">
+    <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-6">
       {erro && (
         <div className="rounded-lg bg-red-50 p-4 text-sm text-red-700">
           {erro}
+        </div>
+      )}
+      {erroCatalogos && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+          <span>{erroCatalogos}</span>
+          <Button type="button" variant="outline" size="sm" onClick={carregarCatalogos}>
+            Tentar novamente
+          </Button>
         </div>
       )}
 
@@ -458,6 +535,7 @@ export function ObjetoForm({ objeto: o, backHref }: ObjetoFormProps) {
                     <td className="p-2">
                       <Input
                         type="number"
+                        min="0"
                         step="any"
                         value={meta.valorEsperado ?? 0}
                         onChange={(e) => handleMetaChange(idx, "valorEsperado", Number(e.target.value))}
@@ -548,6 +626,7 @@ export function ObjetoForm({ objeto: o, backHref }: ObjetoFormProps) {
                     <td className="p-2">
                       <Input
                         type="number"
+                        min="0"
                         step="100"
                         value={cargo.remuneracaoMensal ?? 0}
                         onChange={(e) => handleCargoChange(idx, "remuneracaoMensal", Number(e.target.value))}
@@ -623,15 +702,15 @@ export function ObjetoForm({ objeto: o, backHref }: ObjetoFormProps) {
           <Field label="Status do Objeto">
             <Select name="status" defaultValue={o?.status ?? "ativo"}>
               <option value="ativo">Ativo</option>
+              <option value="planejado">Planejado</option>
               <option value="encerrado">Encerrado</option>
-              <option value="suspenso">Suspenso</option>
             </Select>
           </Field>
         </div>
 
         {tipoDuracao === "pontual" && (
           <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field label="Data do Evento" required>
+            <Field label="Data do Evento" required error={fieldErrors.dataEvento}>
               <Input type="date" name="dataEvento" defaultValue={o?.dataEvento} />
             </Field>
           </div>
@@ -639,10 +718,10 @@ export function ObjetoForm({ objeto: o, backHref }: ObjetoFormProps) {
 
         {tipoDuracao === "periodo" && (
           <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field label="Data de Início da Vigência" required>
+            <Field label="Data de Início da Vigência" required error={fieldErrors.dataInicio}>
               <Input type="date" name="dataInicio" defaultValue={o?.dataInicio} />
             </Field>
-            <Field label="Data de Término da Vigência" required>
+            <Field label="Data de Término da Vigência" required error={fieldErrors.dataTermino}>
               <Input type="date" name="dataTermino" defaultValue={o?.dataTermino} />
             </Field>
           </div>
